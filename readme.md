@@ -22,6 +22,108 @@ The purpose of the script is to display information from the LMS on the OLED.
 - Display clock when player is stopped or off
 - With Audiophonics EvoSabre and RaspDAC Mini, correctly configured Infrared, using native Squeezelite IR control.
 
+## Display templates
+
+What appears on screen is built from text templates with `{placeholders}`, configured per player state in `oled4pcp.cfg`. The config file is the single source of truth for what is displayed: the shipped `[state.*]`/`[page.*]` sections mimic the historical screens, so upgrading changes nothing until you edit them. With no usable definitions at all, a state shows a single centred clock line.
+
+### States
+
+The player is in one of three states, derived from the LMS `power` and `mode` fields:
+
+| State | Meaning |
+|---|---|
+| `playing` | powered on and `mode` is `play` or `pause` |
+| `stopped` | powered on and `mode` is `stop` |
+| `off` | `power` is 0 |
+
+```ini
+[state.playing]
+pages = page.title, page.artist
+rotate_secs = 7.5
+wait_for_scroll = true
+```
+
+- `pages` — comma-separated `[page.*]` sections to rotate through.
+- `rotate_secs` — seconds per page (`7.5` is the historical swap interval).
+- `wait_for_scroll` — wait for scrolling lines to finish before changing page (the historical behaviour).
+
+If `[state.stopped]` or `[state.off]` is absent, the one that exists applies to **both** — so a single idle definition covers stopped and off. `alias = stopped` (or `off`) inside the section pins it explicitly.
+
+Pause is not a separate state: when `mode` is `pause`, any item whose template shows `{elapsed}`/`{elapsed_str}` becomes the pause glyph (icon font, line size) in its own slot; other items draw normally, and with no elapsed item anywhere there is no glyph. (Historically the whole time readout was replaced — keep time and duration in one item to preserve that.)
+
+### Template syntax
+
+`{title}`, `{artist} - {title}`, `{album} ({year})`, `{sys.time}`. Rules:
+
+- Unknown placeholders render as empty: `{nope}` → `""`.
+- Fallback: `{artist|No Artist}` uses the fallback when the value is empty.
+- Orphan separators are cleaned up: `{artist} - {title}` with no artist renders `Blue in Green`, not ` - Blue in Green`. Runs of whitespace collapse to one space.
+
+### Placeholders
+
+Names match the LMS `status` response keys verbatim. A few awkward keys have friendlier aliases — both spellings work.
+
+Track (LMS): `{title}` `{artist}` `{album}` `{genre}` `{year}` `{tracknum}` `{disc}` `{duration}` (secs) `{bitrate}` `{samplerate}` (e.g. `44.1k`, `DSD64`) `{samplesize}` (e.g. `16 Bit / `) `{type}` / `{filetype}` (codec) `{url}` `{remote_title}` (radio) `{current_title}` `{player_name}` `{playlist_index}` `{playlist_tracks}` `{mode}` `{power}` `{volume}` / `{mixer volume}` `{time}` / `{elapsed}` (secs, float).
+
+Preformatted (match the historical screens): `{elapsed_str}` (`3:12`) `{duration_str}` `{remaining_str}` `{dura_val}` (` / 5:27`, empty when duration unknown) `{bitrate_val}` (` / 320kbps…`, with the ` / ` only when a samplerate exists — so `{samplesize}{samplerate}{bitrate_val} {filetype}` reproduces the old tech line).
+
+Device: `{sys.time}` (clock, `21:03:11`) `{sys.ip}` `{sys.lms_name}` `{sys.lms_ip}` `{sys.player_mac}` `{sys.wifi}` (`wifi`/`lan`).
+
+(The template layer only sees this flat placeholder dict, which is why a future source — e.g. Kodi progress while the player is off — can feed the same `{title}`/`{elapsed_str}` slots without changing any page.)
+
+### Pages and lines
+
+```ini
+[page.title]
+line1 = {title}
+line1_h = 35
+line2 = {samplesize}{samplerate}{bitrate_val} {filetype}
+line2_h = 32
+line3 = {elapsed_str}{dura_val}
+line3_h = 33
+line3_scroll = false
+line3_right = {volume}
+progress_position = 3
+```
+
+A line has up to three items: `lineN` (also writable as `lineN_left`), `lineN_center`, `lineN_right`. One item honours `lineN_scroll`/`lineN_align`; several items pin left/centre/right when they fit, otherwise they join with 3-space gaps and scroll as one line (per-item fonts are preserved). Multi-item lines never honour `lineN_scroll` alone — scrolling is automatic on overflow. `lineN_<slot>_font` overrides the font file per item (e.g. icon fonts).
+
+Per-line keys:
+
+| Key | Meaning | Default |
+|---|---|---|
+| `lineN` / `lineN_left`, `lineN_center`, `lineN_right` | item templates | (a row needs at least one) |
+| `lineN_h` | row height, % of panel height (see below) | equal share of the remainder (below) |
+| `lineN_x` | absolute x in px — wins over `lineN_align` | unset |
+| `lineN_size` | glyph size in px | panel default for the row (display section) |
+| `lineN_size_pct` | glyph size as % of panel height | unset |
+| `lineN_fit_max` | shrink-to-fit from this px until the text fits (big clocks) | unset |
+| `lineN_scroll` | `true`/`false` — scrolling vs static (single-item lines) | `true` |
+| `lineN_align` | `left`/`center`/`right` — single-item static lines | `left` |
+| `lineN_valign` | `top`/`center`/`bottom` — glyph placement inside the slot | `top` |
+| `lineN_dy` | px nudge added to the computed y | `0` |
+| `lineN_font`, `lineN_<slot>_font` | font file override | state default (`font_metadata`; clocks use `font_time`) |
+| `progress_position` (page) | bar after line N (`0` = top strip, `≥ lines` = bottom strip); empty = no bar | unset |
+| `progress_h` (page, or `progress_h` in the display section, default `3`) | bar thickness in px | `3` |
+
+Line 1 renders white, other lines render dimmed — the historical colour scheme. Avoid fast-changing placeholders (`{elapsed_str}`, `{sys.time}`) in *scrolling* lines: the line is rebuilt when its text changes, which restarts the scroll.
+
+### Row heights — one system
+
+There is exactly one layout mechanism. Slots stack top-down; each slot is `h% × panel height`, plus `lineN_dy`:
+
+- Explicit `lineN_h` values are fixed. Rows without `h` **split the remaining space equally**: with `line1_h = 50` on a 3-line page, lines 2–3 get 25 each. Nothing set → equal thirds/halves.
+- Leftover space (explicit heights summing under 100) becomes **equal gaps between rows**; a single row is centred instead. Totals over 100 overlap rows equally (handy for fonts with generous leading). One global rule on purpose: per-row tweaks belong in `lineN_dy`.
+- Inside its slot the glyph is anchored by `lineN_valign`; static x comes from `lineN_align` (default `left`) or `lineN_x`.
+
+The shipped pages set every `h` explicitly (35/32/33 playing, 65/35 idle on 64px panels), which reproduces the historical rows. The progress bar is an overlay strip — it never reserves space, so leave room for it in the layout. Retired in favour of this system: absolute `lineN_y`, the old pixel-position keys for text rows, state-level `footer`/`footer_right`/`footer_align`/`show_progress`, and `progress_bottom`.
+
+Known approximations vs the old screens (all tunable above): the SSD1306 progress bar moves from mid-screen to the bottom strip; the idle clock/IP/volume sit in rows instead of free 2D positions (volume shares line 2 with the IP, left/right); whitespace in footers collapses to single spaces.
+
+### Checking your config
+
+`test/test_templates.py` (`python3 test/test_templates.py`, stdlib only) covers the template syntax, placeholders, state fallback, the height-distribution rule and progress geometry against the shipped config.
+
 ## Installing OLED Control for PCP
 
 The OLED control for PCP requires various components, including some standard PCP extensions, such as Python 3, a dedicated extension for OLED, some python scripts and fonts. Before installing these extensions, you're likely to need to expand the file system on your SD card. This can be done through the PCP interface under Main Page, Additional Functions, Resize FS. Once you've expanded the file system, you can install all of these by downloading and executing a setup script.

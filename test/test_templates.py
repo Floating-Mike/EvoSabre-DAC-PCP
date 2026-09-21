@@ -1,0 +1,137 @@
+"""Self-check for display templates (stdlib only, no display needed).
+
+Run: python3 test_templates.py
+"""
+import configparser
+import os
+import sys
+import types
+
+# helper.py needs netifaces at import; stub it when absent (CI/dev machines).
+try:
+    import netifaces  # noqa: F401
+except Exception:
+    stub = types.ModuleType("netifaces")
+    stub.AF_INET = 2
+    stub.AF_LINK = 17
+
+    def _gateways():
+        return {"default": {2: ("", "eth0")}}
+
+    stub.gateways = _gateways
+    sys.modules["netifaces"] = stub
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "home"))
+
+# Python 3.13 removed stdlib telnetlib (still present on the PCP 3.11 target);
+# stub it so the pure template helpers stay testable everywhere.
+try:
+    import telnetlib  # noqa: F401
+except Exception:
+    sys.modules["telnetlib"] = types.ModuleType("telnetlib")
+
+import helper  # noqa: E402
+
+
+def check(name, got, want):
+    assert got == want, "%s: got %r want %r" % (name, got, want)
+    print("ok: %s" % name)
+
+
+# --- templates ---
+ctx = {
+    "title": "Blue in Green", "artist": "", "album": "Kind of Blue",
+    "elapsed_str": " 3:12", "dura_val": " / 5:27", "volume": "42",
+    "sys.time": "21:03:11", "sys.ip": "192.168.1.50",
+}
+check("basic", helper.render_template("{title}", ctx), "Blue in Green")
+check("fallback", helper.render_template("{artist|No Artist}", ctx), "No Artist")
+check("orphan-sep", helper.render_template("{artist} - {title}", ctx), "Blue in Green")
+check("multi", helper.render_template("{elapsed_str}{dura_val}", ctx), "3:12 / 5:27")
+check("sys", helper.render_template("{sys.time}", ctx), "21:03:11")
+check("unknown", helper.render_template("[{nope}]", ctx), "[]")
+
+# --- context / legacy strings ---
+song = helper.SongData()
+song.title = "So What"
+song.sample_size = "16 Bit / "
+song.sample_rate = "44.1k"
+song.bitrate = "320kbps VBR"
+song.file_type = "mp3"
+song.elapsed_time = 192.0
+song.duration = 327.0
+song.volume = "42"
+c = helper.build_context(song, {"time": "21:03:11", "ip": "192.168.1.50"})
+check("tech-line",
+      helper.render_template("{samplesize}{samplerate}{bitrate_val} {filetype}", c),
+      "16 Bit / 44.1k / 320kbps VBR mp3")
+check("footer", helper.render_template("{elapsed_str}{dura_val}", c), "3:12 / 5:27")
+check("alias-time", helper.render_template("{time}", c), "192.0")
+song_norate = helper.SongData()
+song_norate.bitrate = "128kbps"
+check("bitrate-no-rate", helper.render_template("{bitrate_val}",
+      helper.build_context(song_norate, {})), "128kbps")
+check("no-duration", helper.render_template("{elapsed_str}{dura_val}",
+      helper.build_context(helper.SongData(), {})), "0:00")
+
+# --- states ---
+check("off", helper.resolve_state(0, "play"), "off")
+check("off-str", helper.resolve_state("0", "stop"), "off")
+check("playing", helper.resolve_state(1, "play"), "playing")
+check("pause-is-playing", helper.resolve_state(1, "pause"), "playing")
+check("stopped", helper.resolve_state(1, "stop"), "stopped")
+
+cfg = configparser.ConfigParser()
+cfg.read(os.path.join(os.path.dirname(__file__), "..", "home", "oled4pcp.cfg"))
+check("off-falls-back-to-stopped",
+      helper.state_section_name(cfg, "off"), "state.stopped")
+check("stopped-present", helper.state_section_name(cfg, "stopped"), "state.stopped")
+cfg.add_section("state.off")
+check("off-present", helper.state_section_name(cfg, "off"), "state.off")
+cfg.set("state.off", "alias", "stopped")
+check("alias", helper.state_section_name(cfg, "off"), "state.stopped")
+cfg2 = configparser.ConfigParser()
+cfg2.read(os.path.join(os.path.dirname(__file__), "..", "home", "oled4pcp.cfg"))
+check("playing-present", helper.state_section_name(cfg2, "playing"), "state.playing")
+check("off-falls-back-sample", helper.state_section_name(cfg2, "off"), "state.stopped")
+t1 = helper.get_page_lines(cfg2, "page.title")
+check("page.title", [(l["template"], l["h"]) for l in t1],
+      [("{title}", "35"),
+       ("{samplesize}{samplerate}{bitrate_val} {filetype}", "32"),
+       ("{elapsed_str}{dura_val}", "33")])
+check("page.title-items", t1[2]["right"], "{volume}")
+check("page.title-progress",
+      (helper.get_page_options(cfg2, "page.title")["progress_position"]), "3")
+idle = helper.get_page_lines(cfg2, "page.idle")
+check("page.idle", [(l["template"], l["center"], l["right"]) for l in idle],
+      [("{sys.time}", "", ""), ("{volume}", "", "{sys.ip}")])
+check("page.idle-static", [(l["scroll"], l["align"]) for l in idle],
+      [(False, "center"), (False, "left")])
+check("missing-page", helper.get_page_lines(cfg2, "page.nope"), [])
+
+# --- one row-height system: explicit wins, rest splits equally ---
+check("dist-all", helper.distribute_heights([40.0, 30.0, 20.0], 3), [40.0, 30.0, 20.0])
+check("dist-one", helper.distribute_heights([50.0, None, None], 3), [50.0, 25.0, 25.0])
+check("dist-none", helper.distribute_heights([None, None], 2), [50.0, 50.0])
+check("dist-over", helper.distribute_heights([60.0, 60.0], 2), [60.0, 60.0])
+
+# --- items / pause / progress ---
+check("elapsed-ref", helper.references_elapsed("{elapsed_str}{dura_val}"), True)
+check("elapsed-no-ref", helper.references_elapsed("{duration_str}"), False)
+check("elapsed-fallback-ref", helper.references_elapsed("{elapsed|0:00}"), True)
+check("combine", helper.combine_items(["a", "", "c"]), "a   c")
+check("combine-all-empty", helper.combine_items(["", ""]), "")
+check("prog-top", helper.progress_strip_y("0", [(0, 20), (20, 44)], 64, 3), 0)
+check("prog-mid", helper.progress_strip_y("1", [(0, 20), (20, 44)], 64, 3), 20)
+check("prog-bottom", helper.progress_strip_y("3", [(0, 20), (20, 44)], 64, 3), 61)
+check("prog-unset", helper.progress_strip_y("", [(0, 20)], 64, 3), None)
+
+# --- row heights ---
+check("gaps", helper.layout_slots([40.0, 35.0], 100), [(0, 40), (65, 35)])
+check("exact", helper.layout_slots([50.0, 50.0], 64), [(0, 32), (32, 32)])
+check("overlap", helper.layout_slots([60.0, 60.0], 100), [(0, 60), (40, 60)])
+check("single-centred", helper.layout_slots([50.0], 100), [(25, 50)])
+check("valign", helper.valign_offset("center", 40, 16), 12)
+check("valign-bottom", helper.valign_offset("bottom", 40, 16), 24)
+
+print("ALL TEMPLATE CHECKS PASSED")

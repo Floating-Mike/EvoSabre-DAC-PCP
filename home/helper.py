@@ -183,6 +183,10 @@ def make_font(name, size):
     return ImageFont.truetype(font_path, size)
 
 
+def new_image(device, w, h):
+    return Image.new(device.mode, (max(1, int(w)), max(1, int(h))))
+
+
 def parse_int_tuple(input):
     return tuple(int(k.strip()) for k in input[1:-1].split(","))
 
@@ -364,6 +368,345 @@ class SongData:
     mode = ""
     album = ""
     remote_title = ""
+    # Extended metadata (LMS status keys verbatim). power decides off vs stopped.
+    power = 1
+    genre = ""
+    year = ""
+    tracknum = ""
+    disc = ""
+    url = ""
+    current_title = ""
+    player_name = ""
+    playlist_index = ""
+    playlist_tracks = ""
+
+
+# ---------------------------------------------------------------------------
+# Display templates: {placeholders} with optional {key|fallback}.
+# Names match LMS status JSON keys verbatim; a few awkward keys get aliases
+# (see CONTEXT_ALIASES). Unknown keys render as "" (or the fallback).
+# After substitution, orphan leading/trailing separators (" - Title" when
+# {artist} is empty) are stripped and whitespace collapsed.
+# ---------------------------------------------------------------------------
+
+import re as _re
+
+_TEMPLATE_RE = _re.compile(r"\{([^{}]+)\}")
+_LEAD_SEP_RE = _re.compile(r"^[\s\-\–\—/|:]+\s*")
+_TRAIL_SEP_RE = _re.compile(r"\s*[\s\-\–\—/|:]+\s*$")
+_MULTI_SPACE_RE = _re.compile(r"\s{2,}")
+
+# awkward LMS key -> friendly alias (both spellings work in templates)
+CONTEXT_ALIASES = {
+    "elapsed": "time",
+    "time": "elapsed",
+    "volume": "mixer volume",
+    "mixer volume": "volume",
+    "filetype": "type",
+    "type": "filetype",
+}
+
+PAUSE_GLYPH = "\uf04c"
+
+
+def format_mmss(secs):
+    # Same "%2d:%02d" style the old footer used, so upgraded screens match.
+    try:
+        secs = float(secs)
+    except Exception:
+        return ""
+    if secs < 0:
+        secs = 0
+    return "%2d:%02d" % (int(secs // 60), int(secs % 60))
+
+
+def _lookup(ctx, key):
+    key = key.strip()
+    if key in ctx:
+        return ctx[key]
+    if key in CONTEXT_ALIASES and CONTEXT_ALIASES[key] in ctx:
+        return ctx[CONTEXT_ALIASES[key]]
+    # dotted sys.* keys live flat in the dict already; nothing more to do
+    return ""
+
+
+def render_template(template, ctx):
+    if not template:
+        return ""
+
+    def _sub(m):
+        expr = m.group(1)
+        parts = expr.split("|")
+        val = _lookup(ctx, parts[0])
+        val = "" if val is None else str(val)
+        if val == "" and len(parts) > 1:
+            # first non-empty fallback wins
+            for fb in parts[1:]:
+                if fb != "":
+                    return fb
+            return ""
+        return val
+
+    out = _TEMPLATE_RE.sub(_sub, template)
+    out = _MULTI_SPACE_RE.sub(" ", out)
+    out = _LEAD_SEP_RE.sub("", out)
+    out = _TRAIL_SEP_RE.sub("", out)
+    return out.strip()
+
+
+def build_context(song, sysinfo=None):
+    """Flat placeholder dict. LMS keys verbatim + aliases + formatted helpers.
+
+    song: SongData. sysinfo: dict with time/ip/lms_name/wifi keys (optional).
+    Future providers (e.g. Kodi when the player is off) just fill the same
+    track slots, so templates don't change. ponytail: first provider to set
+    a key wins; explicit {kodi.x}/{lms.x} prefixes only if ever ambiguous.
+    """
+    sysinfo = sysinfo or {}
+    try:
+        elapsed = float(getattr(song, "elapsed_time", 0) or 0)
+    except Exception:
+        elapsed = 0
+    try:
+        duration = float(getattr(song, "duration", 0) or 0)
+    except Exception:
+        duration = 0
+    remaining = max(0, duration - elapsed) if duration else 0
+    bitrate = getattr(song, "bitrate", "")
+    samplerate = getattr(song, "sample_rate", "")
+    # Legacy tech-line joining: " / <bitrate>" only when a samplerate exists.
+    bitrate_val = (" / " + str(bitrate)) if (samplerate and bitrate) else str(bitrate or "")
+    dura_val = (" / " + format_mmss(duration)) if duration else ""
+    ctx = {
+        "title": getattr(song, "title", ""),
+        "artist": getattr(song, "artist", ""),
+        "album": getattr(song, "album", ""),
+        "genre": getattr(song, "genre", ""),
+        "year": getattr(song, "year", ""),
+        "tracknum": getattr(song, "tracknum", ""),
+        "disc": getattr(song, "disc", ""),
+        "duration": getattr(song, "duration", 0),
+        "bitrate": getattr(song, "bitrate", ""),
+        "samplerate": getattr(song, "sample_rate", ""),
+        "samplesize": getattr(song, "sample_size", ""),
+        "type": getattr(song, "file_type", ""),
+        "url": getattr(song, "url", ""),
+        "remote_title": getattr(song, "remote_title", ""),
+        "current_title": getattr(song, "current_title", ""),
+        "mode": getattr(song, "mode", ""),
+        "power": getattr(song, "power", 1),
+        "volume": getattr(song, "volume", ""),
+        "player_name": getattr(song, "player_name", ""),
+        "playlist_index": getattr(song, "playlist_index", ""),
+        "playlist_tracks": getattr(song, "playlist_tracks", ""),
+        "time": elapsed,
+        "elapsed": elapsed,
+        "mixer volume": getattr(song, "volume", ""),
+        "filetype": getattr(song, "file_type", ""),
+        "elapsed_str": format_mmss(elapsed),
+        "duration_str": format_mmss(duration) if duration else "",
+        "remaining_str": format_mmss(remaining) if duration else "",
+        "bitrate_val": bitrate_val,
+        "dura_val": dura_val,
+    }
+    for k in ("time", "ip", "lms_name", "wifi", "player_mac", "lms_ip"):
+        if k in sysinfo:
+            ctx["sys." + k] = sysinfo[k]
+    return ctx
+
+
+def parse_bool(value, default=False):
+    if value is None or value == "":
+        return default
+    return str(value).strip().lower() in ("1", "true", "yes", "y", "on")
+
+
+def resolve_state(power, mode):
+    """Classic-style off / stopped / playing. power==0 -> off (even if mode
+    says otherwise); mode play/pause -> playing; everything else -> stopped."""
+    try:
+        if str(power).strip().lower() in ("0", "false", "off", "no"):
+            return "off"
+        if int(power) == 0:
+            return "off"
+    except Exception:
+        pass
+    if str(mode or "").strip().lower() in ("play", "pause"):
+        return "playing"
+    if str(mode or "").strip().lower() not in ("stop", "stopped", ""):
+        return "playing"
+    # power missing/unknown (old servers): fall back to mode only
+    return "stopped"
+
+
+def state_section_name(config, state):
+    """[state.off]/[state.stopped] fall back to each other when one is absent,
+    so a single definition covers both (as today). Explicit `alias = <other>`
+    inside the section wins over the fallback."""
+    want = "state." + state
+    if config.has_section(want):
+        alias = config[want].get("alias", "").strip() if config.has_option(want, "alias") else ""
+        if alias:
+            alias = alias if alias.startswith("state.") else "state." + alias
+            if config.has_section(alias):
+                return alias
+        return want
+    if state in ("stopped", "off"):
+        other = "state.off" if state == "stopped" else "state.stopped"
+        if config.has_section(other):
+            return other
+    return want  # absent: caller uses built-in defaults
+
+
+def get_state_options(config, section):
+    o = {}
+    if config.has_section(section):
+        for k in ("pages", "rotate_secs", "wait_for_scroll"):
+            if config.has_option(section, k):
+                o[k] = config[section][k]
+    o.setdefault("pages", "")
+    o.setdefault("rotate_secs", "7.5")  # 150 legacy cycles x 0.05s
+    o.setdefault("wait_for_scroll", "true")
+    return o
+
+
+def get_page_lines(config, page_section):
+    """Read line1..lineN templates + per-line options. Returns [] if the
+    section is absent. One row per N that defines any of lineN (left item),
+    lineN_center or lineN_right."""
+    lines = []
+    if not config.has_section(page_section):
+        return lines
+    for i in range(1, 9):
+        g = lambda k, d="": config[page_section][k] if config.has_option(page_section, k) else d
+        left = g("line%d_left" % i) or g("line%d" % i)
+        if left == "" and g("line%d_center" % i) == "" and g("line%d_right" % i) == "":
+            break
+        lines.append({
+            "template": left,
+            "center": g("line%d_center" % i),
+            "right": g("line%d_right" % i),
+            "h": g("line%d_h" % i, ""),
+            "x": g("line%d_x" % i, ""),
+            "size": g("line%d_size" % i, ""),
+            "size_pct": g("line%d_size_pct" % i, ""),
+            "fit_max": g("line%d_fit_max" % i, ""),
+            "scroll": parse_bool(g("line%d_scroll" % i, "true"), True),
+            "align": g("line%d_align" % i, "left").strip().lower() or "left",
+            "valign": g("line%d_valign" % i, "top").strip().lower() or "top",
+            "dy": g("line%d_dy" % i, "0"),
+            "font": g("line%d_font" % i, ""),
+            "center_font": g("line%d_center_font" % i, ""),
+            "right_font": g("line%d_right_font" % i, ""),
+        })
+    return lines
+
+
+def get_page_options(config, page_section):
+    """progress_position: empty = no bar; 0 = top strip; k = after line k;
+    >= number of lines = bottom strip."""
+    o = {"progress_position": "", "progress_h": ""}
+    if config.has_section(page_section):
+        for k in o:
+            if config.has_option(page_section, k):
+                o[k] = config[page_section][k]
+    return o
+
+
+def distribute_heights(explicit, n):
+    """One row-height system: explicit h% wins; unset rows split the rest
+    equally. explicit: list of float/None, one per row."""
+    fixed = sum(h for h in explicit if h is not None)
+    unset = [i for i, h in enumerate(explicit) if h is None]
+    out = [(h if h is not None else 0.0) for h in explicit]
+    if unset:
+        share = (100.0 - fixed) / len(unset)
+        for i in unset:
+            out[i] = share
+    return out
+
+
+def references_elapsed(template):
+    """True if the template shows elapsed playback time (pause substitutes
+    the glyph for exactly these items)."""
+    for m in _TEMPLATE_RE.finditer(template or ""):
+        if m.group(1).split("|")[0].strip().startswith("elapsed"):
+            return True
+    return False
+
+
+def combine_items(texts, gap="   "):
+    """Join non-empty items for the overflow scroll line."""
+    return gap.join([t for t in texts if t != ""])
+
+
+def progress_strip_y(position, slots, height, bar_h):
+    """Y for a full-width overlay progress strip. slots: [(y, h)]."""
+    try:
+        pos = int(position)
+    except Exception:
+        return None
+    if pos <= 0:
+        return 0
+    if pos >= len(slots):
+        return height - bar_h
+    return slots[pos - 1][0] + slots[pos - 1][1]
+
+
+def layout_slots(heights_pct, content_h):
+    """Row-height arithmetic. Slots stack top-down in [0, content_h).
+
+    leftover = content_h - sum(slots) is spread as EQUAL gaps between rows
+    (n-1 gaps; a lone row is centred). sum<100 -> airy gaps; sum>100 ->
+    negative gaps, i.e. rows overlap (later rows paint over earlier ones).
+    Returns [(y, h)] ints. ponytail: one global rule; per-row gap/overlap
+    tweaks belong in lineN_dy, not in a per-gap matrix.
+    """
+    n = len(heights_pct)
+    if n == 0:
+        return []
+    slots = [float(h) / 100.0 * content_h for h in heights_pct]
+    leftover = content_h - sum(slots)
+    if n == 1:
+        y0 = int(round(leftover / 2.0)) if leftover > 0 else 0
+        return [(y0, int(round(slots[0])))]
+    gap = leftover / float(n - 1)
+    out, y = [], 0.0
+    for h in slots:
+        out.append((int(round(y)), int(round(h))))
+        y += h + gap
+    return out
+
+
+def valign_offset(valign, slot_h, text_h):
+    v = (valign or "top").strip().lower()
+    if v == "center":
+        return (slot_h - text_h) // 2
+    if v == "bottom":
+        return slot_h - text_h
+    return 0
+
+
+def text_fits_width(text, font, max_width):
+    try:
+        return font.getlength(text) <= max_width
+    except Exception:
+        return True
+
+
+def fit_font_size(font_name, text, max_size, max_width, min_size=8):
+    """Largest size <= max_size at which text fits max_width. For big clocks
+    (size in % or fit_max) so seconds/12h/24h/font all fit without scrolling."""
+    size = int(max_size)
+    while size > int(min_size):
+        f = make_font(font_name, size)
+        try:
+            if f.getlength(text) <= max_width:
+                return f, size
+        except Exception:
+            return f, size
+        size -= 1
+    return make_font(font_name, int(min_size)), int(min_size)
 
 
 class Display:
@@ -373,18 +716,9 @@ class Display:
     vol_screen_icon_xy = (0, 0)
     vol_screen_value_y = 0
     vol_screen_rect = (0, 0, 0, 0)
-    title_artist_line1_y = 0
-    title_artist_line2_y = 0
-    pause_xy = (0, 0)
-    title_line3_time_xy = (0, 0)
     title_line3_volume_icon_xy = (0, 0)
-    title_line3_volume_val_xy = (0, 0)
-    title_timebar = (0, 0, 0, 0)
     time_ip_logo_xy = (0, 0)
-    time_ip_val_xy = (0, 0)
-    time_xy = (0, 0)
     time_vol_icon_xy = (0, 0)
-    time_vol_val_xy = (0, 0)
     scroll_unit = 0
     width = 0
     height = 0

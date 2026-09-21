@@ -124,24 +124,11 @@ display.serial_interface = config[oled]["serial_interface"]
 display.vol_screen_icon_xy = helper.parse_int_tuple(config[oled]["vol_screen_icon_xy"])
 display.vol_screen_value_y = int(config[oled]["vol_screen_value_y"])
 display.vol_screen_rect = helper.parse_int_tuple(config[oled]["vol_screen_rect"])
-display.title_artist_line1_y = int(config[oled]["title_artist_line1_y"])
-display.title_artist_line2_y = int(config[oled]["title_artist_line2_y"])
-display.pause_xy = helper.parse_int_tuple(config[oled]["pause_xy"])
-display.title_line3_time_xy = helper.parse_int_tuple(
-    config[oled]["title_line3_time_xy"]
-)
 display.title_line3_volume_icon_xy = helper.parse_int_tuple(
     config[oled]["title_line3_volume_icon_xy"]
 )
-display.title_line3_volume_val_xy = helper.parse_int_tuple(
-    config[oled]["title_line3_volume_val_xy"]
-)
-display.title_timebar = helper.parse_int_tuple(config[oled]["title_timebar"])
 display.time_ip_logo_xy = helper.parse_int_tuple(config[oled]["time_ip_logo_xy"])
-display.time_ip_val_xy = helper.parse_int_tuple(config[oled]["time_ip_val_xy"])
-display.time_xy = helper.parse_int_tuple(config[oled]["time_xy"])
 display.time_vol_icon_xy = helper.parse_int_tuple(config[oled]["time_vol_icon_xy"])
-display.time_vol_val_xy = helper.parse_int_tuple(config[oled]["time_vol_val_xy"])
 display.scroll_speed = int(config[oled]["scroll_speed"])
 display.serial_params = config[oled]["serial_params"]
 display.device_params = config[oled]["device_params"]
@@ -265,6 +252,315 @@ font_time_small = helper.make_font(display.font_time, display.logo_font_size)
 font_logo = helper.make_font(display.font_logo, display.logo_font_size)
 font_logo_large = helper.make_font(display.font_logo, display.logo_large_font_size)
 
+# ---------------------------------------------------------------------------
+# Templated display: pages of {placeholder} lines per player state
+# (off / stopped / playing). Legacy pixel/font keys remain the defaults, so a
+# .cfg without [state.*]/[page.*] sections renders exactly as before.
+# ---------------------------------------------------------------------------
+
+def _dopt(section, key, default=""):
+    if config.has_section(section) and config.has_option(section, key):
+        return config[section][key]
+    return default
+
+
+def _font_for_size(font_file, size):
+    key = (font_file, int(size))
+    if key not in _font_cache:
+        _font_cache[key] = helper.make_font(font_file, int(size))
+    return _font_cache[key]
+
+
+_font_cache = {}
+
+
+def current_sysinfo():
+    return {
+        "time": time.strftime("%X"),
+        "ip": globals().get("player_ip", ""),
+        "lms_name": globals().get("lms_name", ""),
+        "lms_ip": globals().get("lms_ip", ""),
+        "player_mac": globals().get("player_mac", ""),
+        "wifi": "wifi" if globals().get("is_wifi", False) else "lan",
+    }
+
+
+def fallback_clock_page():
+    # No usable definitions in the .cfg: one centred clock line. The legacy
+    # look comes from the uncommented [state.*]/[page.*] sections in the
+    # sample config, not from code.
+    return {"section": "fallback", "lines": [{
+        "template": "{sys.time}", "center": "", "right": "",
+        "h": "100", "x": "", "size": "", "size_pct": "", "fit_max": "",
+        "scroll": False, "align": "center", "valign": "center", "dy": "0",
+        "font": display.font_time, "center_font": "", "right_font": "",
+    }], "progress_position": "", "progress_h": ""}
+
+
+def state_pages(state):
+    """Ordered [{section, lines, progress_*}] for a state, straight from the
+    .cfg. Empty when the state defines no usable pages (caller falls back to
+    a single clock line). [state.stopped]/[state.off] fall back to each
+    other when one is absent."""
+    section = helper.state_section_name(config, state)
+    opts = helper.get_state_options(config, section)
+    names = [p.strip() for p in opts["pages"].split(",") if p.strip()]
+    pages = []
+    for name in names:
+        lines = helper.get_page_lines(config, name)
+        if not lines:
+            continue
+        popts = helper.get_page_options(config, name)
+        pages.append({"section": name, "lines": lines,
+                      "progress_position": popts["progress_position"],
+                      "progress_h": popts["progress_h"], "opts": opts})
+    if not pages:
+        pages = [fallback_clock_page()]
+    return pages
+
+
+def line_font_for(line, idx, state, slot=""):
+    font_file = (line.get(slot + "_font") if slot else "") or line.get("font") or display.font_metadata
+    size = line.get("size", "")
+    size_pct = line.get("size_pct", "")
+    try:
+        if size != "":
+            return _font_for_size(font_file, int(size)), int(size)
+        if size_pct != "":
+            px = max(8, int(round(float(size_pct) / 100.0 * display.height)))
+            return _font_for_size(font_file, px), px
+    except Exception:
+        pass
+    if state == "playing":
+        if idx < 2:
+            falls = (font_title_artist_line_1, font_title_artist_line_2)
+            sizes = (display.title_artist_line_1_font_size,
+                     display.title_artist_line_2_font_size)
+            return falls[idx], sizes[idx]
+        return _font_for_size(font_file, display.info_font_size), display.info_font_size
+    if idx == 0:
+        return font_time_large, display.time_large_font_size
+    return font_time_small, display.logo_font_size
+
+
+def effective_slots(page_lines):
+    """One row-height system: h% of full panel height; unset rows split the
+    rest equally. Returns [(y, h)] with equal gaps/overlap, +dy per row."""
+    explicit = []
+    for l in page_lines:
+        try:
+            explicit.append(float(l["h"]) if str(l.get("h", "")) != "" else None)
+        except Exception:
+            explicit.append(None)
+    hs = helper.distribute_heights(explicit, len(page_lines))
+    slots = helper.layout_slots(hs, display.height)
+    out = []
+    for (y, h), l in zip(slots, page_lines):
+        try:
+            dy = int(l.get("dy", "0") or 0)
+        except Exception:
+            dy = 0
+        out.append((y + dy, h))
+    return out
+
+
+# Live page handles (rebuilt when state/page/text changes)
+live_scrolls = []
+live_statics = []
+live_key = None
+live_synchroniser = None
+live_composition = None
+page_index = 0
+cycle_count = 0
+permit_screen_change = True
+
+
+def clear_page_handles():
+    global live_scrolls, live_statics, live_composition
+    if live_composition is not None:
+        for s in live_scrolls:
+            try:
+                live_composition.remove_image(s.rendered_image)
+            except Exception:
+                pass
+        for img in live_statics:
+            try:
+                live_composition.remove_image(img)
+            except Exception:
+                pass
+    live_scrolls = []
+    live_statics = []
+
+
+def item_text(line, slot, ctx, paused):
+    key = "template" if slot == "left" else slot
+    text = helper.render_template(line.get(key, ""), ctx)
+    if paused and text and helper.references_elapsed(line.get(key, "")):
+        return helper.PAUSE_GLYPH, True
+    return text, False
+
+
+def build_page_handles(composition, state, page, ctx):
+    global live_scrolls, live_statics, live_synchroniser, live_composition
+    clear_page_handles()
+    live_composition = composition
+    live_synchroniser = helper.Synchroniser()
+    paused = song_data.mode == "pause"
+    slots = effective_slots(page["lines"])
+    for idx, line in enumerate(page["lines"]):
+        y, slot_h = slots[idx]
+        font, _ = line_font_for(line, idx, state)
+        # fit_max: shrink a static line until it fits (big clocks).
+        try:
+            fit_max = int(line.get("fit_max", "") or 0)
+        except Exception:
+            fit_max = 0
+        if fit_max and not helper.parse_bool(line.get("scroll", True), True) and not line.get("center") and not line.get("right"):
+            single = helper.render_template(line.get("template", ""), ctx) or " "
+            font, _ = helper.fit_font_size(
+                line.get("font") or display.font_time, single, fit_max, display.width
+            )
+        texts, glyphs = {}, {}
+        for slot in ("left", "center", "right"):
+            t, is_glyph = item_text(line, slot, ctx, paused)
+            texts[slot] = t
+            glyphs[slot] = is_glyph
+        if not any(texts.values()):
+            texts["left"] = " "
+        multi = bool(line.get("center") or line.get("right"))
+        fill = "white" if idx == 0 else lightfill
+
+        def _item_font(slot):
+            if glyphs[slot]:
+                return _font_for_size(display.font_logo, _font_size_for(line, idx, state))
+            if slot == "left":
+                return font
+            f, _ = line_font_for(line, idx, state, slot)
+            return f
+
+        if multi:
+            widths = {}
+            fonts = {}
+            for slot in ("left", "center", "right"):
+                fonts[slot] = _item_font(slot)
+                try:
+                    widths[slot] = fonts[slot].getlength(texts[slot]) if texts[slot] else 0
+                except Exception:
+                    widths[slot] = 0
+            if sum(widths.values()) <= display.width:
+                for slot, x in (("left", 0),
+                                ("center", int((display.width - widths["center"]) / 2)),
+                                ("right", int(display.width - widths["right"]))):
+                    if not texts[slot]:
+                        continue
+                    img = ComposableImage(
+                        helper.TextImage(device, texts[slot], font=fonts[slot], fill=fill).image,
+                        position=(max(0, x), y),
+                    )
+                    composition.add_image(img)
+                    live_statics.append(img)
+                continue
+            combined = helper.combine_items(
+                [texts["left"], texts["center"], texts["right"]])
+            img = _wide_text_image(combined, [
+                (texts["left"], fonts["left"]),
+                (texts["center"], fonts["center"]),
+                (texts["right"], fonts["right"]),
+            ], fill)
+            ci = ComposableImage(img, position=(0, y))
+            live_scrolls.append(helper.Scroller(
+                composition, ci, 20, live_synchroniser, display.scroll_speed
+            ))
+            continue
+
+        text = texts["left"]
+        if helper.parse_bool(line.get("scroll", True), True):
+            ci = ComposableImage(
+                helper.TextImage(device, text, font=fonts["left"], fill=fill).image,
+                position=(0, y),
+            )
+            live_scrolls.append(helper.Scroller(
+                composition, ci, 20, live_synchroniser, display.scroll_speed
+            ))
+        else:
+            try:
+                x = int(line["x"]) if str(line.get("x", "")) != "" else None
+            except Exception:
+                x = None
+            if x is None:
+                try:
+                    w = fonts["left"].getlength(text)
+                except Exception:
+                    w = 0
+                align = (line.get("align") or "left").strip().lower()
+                x = 0
+                if align == "center":
+                    x = int((display.width - w) / 2)
+                elif align == "right":
+                    x = int(display.width - w)
+            img = ComposableImage(
+                helper.TextImage(device, text, font=fonts["left"], fill=fill).image,
+                position=(max(0, x), y + helper.valign_offset(
+                    line.get("valign", "top"), slot_h,
+                    helper.TextImage(device, text, font=fonts["left"]).height)),
+            )
+            composition.add_image(img)
+            live_statics.append(img)
+
+
+def _font_size_for(line, idx, state):
+    _, size = line_font_for(line, idx, state)
+    return size
+
+
+def _wide_text_image(combined, parts, fill):
+    """One wide scrolling image from per-item renders joined with a gap."""
+    try:
+        gap = max(1, int(parts[0][1].getlength("   ")))
+    except Exception:
+        gap = 12
+    imgs, total_w, max_h = [], 0, 0
+    for text, fnt in parts:
+        if not text:
+            continue
+        im = helper.TextImage(device, text, font=fnt, fill=fill).image
+        imgs.append(im)
+        total_w += im.width
+        max_h = max(max_h, im.height)
+    if not imgs:
+        return helper.TextImage(device, " ", font=parts[0][1], fill=fill).image
+    wide = helper.new_image(device, total_w + gap * (len(imgs) - 1), max_h)
+    x = 0
+    for im in imgs:
+        wide.paste(im, (x, 0))
+        x += im.width + gap
+    return wide
+
+
+def tick_page(waiting):
+    states = []
+    for s in live_scrolls:
+        try:
+            states.append(s.tick(redraw=not waiting))
+        except Exception:
+            states.append(1)
+    return states
+
+
+def draw_progress(draw, page):
+    # Overlay progress strip; empty progress_position = no bar.
+    pos = page.get("progress_position", "")
+    if str(pos) == "":
+        return
+    try:
+        ph = int(page.get("progress_h", "") or _dopt(oled, "progress_h", "3"))
+    except Exception:
+        ph = 3
+    y = helper.progress_strip_y(pos, effective_slots(page["lines"]), display.height, ph)
+    if y is None:
+        return
+    draw.rectangle((0, y, time_bar, y + ph), outline=0, fill=lightfill)
+
 wifi_logo = "\uf1eb"
 link_logo = "\uf0e8"
 volume_logo = "\uf028"
@@ -363,6 +659,56 @@ def decode_metadata(json):
         song_data.mode = "stop"
 
     try:
+        song_data.power = json["power"]
+    except Exception:
+        song_data.power = 1
+
+    try:
+        song_data.genre = json["playlist_loop"][0]["genre"]
+    except Exception:
+        song_data.genre = ""
+
+    try:
+        song_data.year = json["playlist_loop"][0]["year"]
+    except Exception:
+        song_data.year = ""
+
+    try:
+        song_data.tracknum = json["playlist_loop"][0]["tracknum"]
+    except Exception:
+        song_data.tracknum = ""
+
+    try:
+        song_data.disc = json["playlist_loop"][0].get("disc", "")
+    except Exception:
+        song_data.disc = ""
+
+    try:
+        song_data.url = json["playlist_loop"][0]["url"]
+    except Exception:
+        song_data.url = ""
+
+    try:
+        song_data.current_title = json["current_title"]
+    except Exception:
+        song_data.current_title = ""
+
+    try:
+        song_data.player_name = json["player_name"]
+    except Exception:
+        song_data.player_name = ""
+
+    try:
+        song_data.playlist_index = str(json["playlist_cur_index"])
+    except Exception:
+        song_data.playlist_index = ""
+
+    try:
+        song_data.playlist_tracks = str(json["playlist_tracks"])
+    except Exception:
+        song_data.playlist_tracks = ""
+
+    try:
         song_data.artist = json["playlist_loop"][0]["artist"]
     except Exception:
         song_data.artist = ""
@@ -395,7 +741,7 @@ def get_metadata():
     while True:
         try:
             status = helper.lms_request(
-                lms_ip, lms_port, player_mac, '"status", "-", 1, "tags:galdIrTNo"'
+                lms_ip, lms_port, player_mac, '"status", "-", 1, "tags:galdtyorTIsSienNJ"'
             )
             logger.debug("Metadata Response : %s", status)
 
@@ -508,10 +854,6 @@ timer_vol = 0
 
 screensave_xy = (3, 0)
 
-song_title_store = ""
-mode_store = ""
-file_info_store = ""
-
 screensave_chars = ("\\", "|", "/", "-", "\\", "|", "/", "-", "\\", "|")
 # screensave_height = font_info.getsize("".join(screensave_chars))[1]
 
@@ -528,9 +870,7 @@ scroll_states = (
 
 
 info_duration = 0
-time_val = time_min = time_sec = 0
-
-bitrate_val = ""
+time_bar = 0
 
 # Connect to the lms server and set sq handle
 server_connect()
@@ -561,12 +901,7 @@ ip_screen_composition.add_image(
         position=display.time_ip_logo_xy,
     )
 )
-ip_screen_composition.add_image(
-    ComposableImage(
-        helper.TextImage(device, player_ip, font=font_time_small, fill=lightfill).image,
-        position=display.time_ip_val_xy,
-    )
-)
+# NOTE: player IP text is a templated line ({sys.ip}) now, not a static image.
 if not song_data.fixed_volume:
     ip_screen_composition.add_image(
         ComposableImage(
@@ -623,117 +958,76 @@ try:
             get_metadata()
             lastrun_time = int(time.time() * 1000)
 
-        synchroniser = helper.Synchroniser()
-
-        # One time update
-        if (
-            song_title_store != song_data.title
-            or mode_store != song_data.mode
-            or (
-                song_data.sample_size
-                + song_data.sample_rate
-                + str(song_data.bitrate)
-                + song_data.file_type
-            )
-            != file_info_store
-        ):
-            # Current file or state is different to last loop
-
-            current_TA_page = "title"
-            permit_screen_change = True
-            cycle_count = 0
-
-            try:
-                del scroll_play_line_1
-            except Exception:
-                logger.debug("Removal Failed")
-
-            ci_play_line_1 = ComposableImage(
-                helper.TextImage(
-                    device, song_data.title, font=font_title_artist_line_1
-                ).image,
-                position=(0, display.title_artist_line1_y),
-            )
-            scroll_play_line_1 = helper.Scroller(
-                play_screen_composition,
-                ci_play_line_1,
-                20,
-                synchroniser,
-                display.scroll_speed,
-            )
-
-            try:
-                info_duration = song_data.duration
-            except Exception:
-                info_duration = 0
-
-            if song_data.sample_rate != "":
-                bitrate_val = " / " + str(song_data.bitrate)
-            else:
-                bitrate_val = str(song_data.bitrate)
-
-            # 			bitrate_width, char = font_title_artist_line_2.getsize(song_data.sample_rate + song_data.sample_size + bitrate_val + " " + song_data.file_type)
-
-            # 			x_bitrate_pos = int((display.width - bitrate_width) / 2)
-            # 			if x_bitrate_pos < 0 :
-            # 				x_bitrate_pos = 0
-
-            try:
-                del scroll_play_line_2
-            except Exception:
-                logger.debug("No bitrate to remove")
-
-            ci_play_line_2 = ComposableImage(
-                helper.TextImage(
-                    device,
-                    song_data.sample_size
-                    + song_data.sample_rate
-                    + bitrate_val
-                    + " "
-                    + song_data.file_type,
-                    font=font_title_artist_line_2,
-                    fill=lightfill,
-                ).image,
-                position=(0, display.title_artist_line2_y),
-            )
-
-            scroll_play_line_2 = helper.Scroller(
-                play_screen_composition,
-                ci_play_line_2,
-                20,
-                synchroniser,
-                display.scroll_speed,
-            )
-
-            # Song duration
-            if info_duration != 0:
-                dura_min = info_duration / 60
-                dura_sec = info_duration % 60
-                dura_min = "%d" % dura_min
-                dura_sec = "%02d" % dura_sec
-                dura_val = " / " + str(dura_min) + ":" + str(dura_sec)
-            else:
-                dura_val = ""
-
-        song_title_store = song_data.title
-        mode_store = song_data.mode
-        file_info_store = (
-            song_data.sample_size
-            + song_data.sample_rate
-            + str(song_data.bitrate)
-            + song_data.file_type
-        )
-        # Continuous update
+        # ---- templated state: off / stopped / playing ----
+        state = helper.resolve_state(song_data.power, song_data.mode)
+        ctx = helper.build_context(song_data, current_sysinfo())
+        pages = state_pages(state)
+        if page_index >= len(pages):
+            page_index = 0
+        page_opts = pages[page_index]["opts"]
         try:
-            time_val = song_data.elapsed_time
-            time_bar = time_val
-            time_min = time_val / 60
-            time_sec = time_val % 60
-            time_min = "%2d" % time_min
-            time_sec = "%02d" % time_sec
-            time_val = str(time_min) + ":" + str(time_sec)
+            rotate_cycles = max(1, int(float(page_opts["rotate_secs"]) / 0.05))
         except Exception:
-            time_val = 0
+            rotate_cycles = 150
+        wait_scroll = helper.parse_bool(page_opts["wait_for_scroll"], True)
+        composition = play_screen_composition if state == "playing" else ip_screen_composition
+
+        def _rendered(pg):
+            out = []
+            for l in pg["lines"]:
+                out.append(helper.render_template(l.get("template", ""), ctx))
+                out.append(helper.render_template(l.get("center", ""), ctx))
+                out.append(helper.render_template(l.get("right", ""), ctx))
+            return out
+
+        # Render every page (cheap string ops) to detect content changes.
+        rendered_pages = [_rendered(pg) for pg in pages]
+        content_sig = (state, tuple(tuple(rp) for rp in rendered_pages))
+        if content_sig != live_key or live_synchroniser is None:
+            # New track / state / data: restart rotation from the first page.
+            live_key = content_sig
+            page_index = 0
+            cycle_count = 0
+            permit_screen_change = True
+            build_page_handles(composition, state, pages[page_index], ctx)
+
+        if (
+            len(pages) > 1
+            and cycle_count >= rotate_cycles
+            and (permit_screen_change or not wait_scroll)
+        ):
+            page_index = (page_index + 1) % len(pages)
+            live_key = content_sig  # rebuilt below; key stays content-based
+            cycle_count = 0
+            build_page_handles(composition, state, pages[page_index], ctx)
+
+        holding = (
+            len(pages) > 1
+            and cycle_count >= rotate_cycles
+            and wait_scroll
+            and not permit_screen_change
+        )
+        tick_states = tick_page(holding)
+        if live_scrolls:
+            if all(scroll_states[s] == "WAIT_SCROLL" for s in tick_states):
+                permit_screen_change = True
+            else:
+                permit_screen_change = False
+        if not holding:
+            cycle_count += 1
+
+        try:
+            info_duration = float(song_data.duration or 0)
+        except Exception:
+            info_duration = 0
+        try:
+            elapsed_secs = float(song_data.elapsed_time or 0)
+        except Exception:
+            elapsed_secs = 0
+        if info_duration != 0:
+            time_bar = elapsed_secs / info_duration * display.width
+        else:
+            time_bar = elapsed_secs
 
         # Check to see if day night has changed and change the contrast accordingly
         if screen_sleep < display.screensave_timeout:
@@ -793,222 +1087,29 @@ try:
             screen_sleep = 0
             time.sleep(0.1)
 
-        # Play screen
-        elif song_data.mode != "stop":
+        # Play screen (templated pages + optional progress strip)
+        elif state == "playing":
             if screen_sleep >= display.screensave_timeout:
                 # The screensaver was showing
                 # reset screen saver counter
                 screen_sleep = 0
                 helper.set_contrast(daynight, contrast_day, contrast_night, device)
 
-            if info_duration != 0:
-                time_bar = time_bar / info_duration * display.width
-
-            # 			if time_bar < 5 :
-            # 				cycle_count = 0
-
-            # Switch over the lines after 150 cycles
-
-            # if (cycle_count == 150 and scrolling == False) or title_scroll_completed == True:
-            if cycle_count == 150 and permit_screen_change:
-                # Swap to artist & album
-                logger.debug("Swapping to Artist")
-                try:
-                    del scroll_play_line_1
-                    del scroll_play_line_2
-                except Exception:
-                    logger.debug("No Image to remove")
-
-                ci_play_line_1 = ComposableImage(
-                    helper.TextImage(
-                        device, song_data.artist, font=font_title_artist_line_1
-                    ).image,
-                    position=(0, display.title_artist_line1_y),
-                )
-
-                ci_play_line_2 = ComposableImage(
-                    helper.TextImage(
-                        device, song_data.album, font=font_title_artist_line_2
-                    ).image,
-                    position=(0, display.title_artist_line2_y),
-                )
-
-                scroll_play_line_1 = helper.Scroller(
-                    play_screen_composition,
-                    ci_play_line_1,
-                    20,
-                    synchroniser,
-                    display.scroll_speed,
-                )
-                scroll_play_line_2 = helper.Scroller(
-                    play_screen_composition,
-                    ci_play_line_2,
-                    20,
-                    synchroniser,
-                    display.scroll_speed,
-                )
-
-                title_scroll_completed = False
-                current_TA_page = "artist"
-
-            if (
-                cycle_count > 150
-                and permit_screen_change
-                and current_TA_page == "title"
-            ):
-                # Scrolling is finished
-                cycle_count = 149
-
-            if (
-                cycle_count == 300
-                and permit_screen_change
-                and current_TA_page == "artist"
-            ):
-                # Swap to title & bitrate
-                logger.debug("Swapping to title")
-                try:
-                    del scroll_play_line_1
-                    del scroll_play_line_2
-                except Exception:
-                    logger.debug("No Image to remove")
-
-                ci_play_line_1 = ComposableImage(
-                    helper.TextImage(
-                        device, song_data.title, font=font_title_artist_line_1
-                    ).image,
-                    position=(0, display.title_artist_line1_y),
-                )
-
-                ci_play_line_2 = ComposableImage(
-                    helper.TextImage(
-                        device,
-                        song_data.sample_size
-                        + song_data.sample_rate
-                        + bitrate_val
-                        + " "
-                        + song_data.file_type,
-                        font=font_title_artist_line_2,
-                        fill=lightfill,
-                    ).image,
-                    position=(0, display.title_artist_line2_y),
-                )
-
-                scroll_play_line_1 = helper.Scroller(
-                    play_screen_composition,
-                    ci_play_line_1,
-                    20,
-                    synchroniser,
-                    display.scroll_speed,
-                )
-                scroll_play_line_2 = helper.Scroller(
-                    play_screen_composition,
-                    ci_play_line_2,
-                    20,
-                    synchroniser,
-                    display.scroll_speed,
-                )
-
-                cycle_count = 0
-
-                current_TA_page = "title"
-
-            if (
-                cycle_count > 300
-                and permit_screen_change
-                and current_TA_page == "artist"
-            ):
-                # Scrolling is finished
-                cycle_count = 299
-
-            if (cycle_count > 300 and current_TA_page == "artist") or (
-                cycle_count > 150 and current_TA_page == "title"
-            ):
-                # Waiting for a scroll to finish before changing display
-                try:
-                    scroll_play_line_1_state = scroll_play_line_1.tick(redraw=False)
-                    scroll_play_line_2_state = scroll_play_line_2.tick(redraw=False)
-                except Exception:
-                    scroll_play_line_1_state = 1
-                    scroll_play_line_2_state = 1
-            else:
-                try:
-                    scroll_play_line_1_state = scroll_play_line_1.tick()
-                    scroll_play_line_2_state = scroll_play_line_2.tick()
-                except Exception:
-                    scroll_play_line_1_state = 1
-                    scroll_play_line_2_state = 1
-
-            if (scroll_states[scroll_play_line_1_state] == "WAIT_SCROLL") and (
-                scroll_states[scroll_play_line_2_state] == "WAIT_SCROLL"
-            ):
-                permit_screen_change = True
-
-            else:
-                permit_screen_change = False
-
-            # logger.debug("Count %i	L1 %s	L2 %s,	TA %s",cycle_count, scroll_states[scroll_play_line_1_state],scroll_states[scroll_play_line_2_state],current_TA_page )
-
-            cycle_count += 1
-
-            with canvas(device, background=play_screen_composition()) as draw:
-                play_screen_composition.refresh()
-
-                # Bottom line
-                if song_data.mode == "pause":
-                    draw.text(
-                        display.pause_xy, text=pause_logo, font=font_logo, fill="white"
-                    )
-                else:
-                    draw.text(
-                        display.title_line3_time_xy,
-                        time_val + dura_val,
-                        font=font_info,
-                        fill=lightfill,
-                    )
-                #
-                draw.rectangle(
-                    (
-                        display.title_timebar[0],
-                        display.title_timebar[1],
-                        time_bar,
-                        display.title_timebar[3],
-                    ),
-                    outline=0,
-                    fill=lightfill,
-                )
-
-                if not song_data.fixed_volume:
-                    draw.text(
-                        display.title_line3_volume_val_xy,
-                        song_data.volume,
-                        font=font_info,
-                        fill=lightfill,
-                    )
+            with canvas(device, background=composition()) as draw:
+                composition.refresh()
+                draw_progress(draw, pages[page_index])
 
             time.sleep(0.05)
 
         else:
-            # Time IP screen
+            # Stopped / off screen (templated pages; clock fallback)
             if (
                 screen_sleep < display.screensave_timeout
                 or display.screensave_timeout == 0
             ):
-                with canvas(device, background=ip_screen_composition()) as draw:
-                    ip_screen_composition.refresh()
-
-                    draw.text(
-                        display.time_xy,
-                        time.strftime("%X"),
-                        font=font_time_large,
-                        fill="white",
-                    )
-                    if not song_data.fixed_volume:
-                        draw.text(
-                            display.time_vol_val_xy,
-                            song_data.volume,
-                            font=font_time_small,
-                            fill="white",
-                        )
+                with canvas(device, background=composition()) as draw:
+                    composition.refresh()
+                    draw_progress(draw, pages[page_index])
                 screen_sleep = screen_sleep + 1
             else:
                 # Show the screensaver

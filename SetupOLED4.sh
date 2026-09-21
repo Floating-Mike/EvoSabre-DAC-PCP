@@ -4,7 +4,7 @@ echo "Setup for OLED for PCP on Raspberry Pi"
 echo ""
 
 mkdir ~/.oled4pcp 2>>/dev/null
-wget -q https://raw.githubusercontent.com/peteS-UK/EvoSabre-DAC-PCP/main/home/oled4pcp.cfg -P ~/.oled4pcp  2>>/dev/null
+wget -q https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/home/oled4pcp.cfg -P ~/.oled4pcp  2>>/dev/null
 
 
 echo "What OLED device are you configuring?  Currently defined sections in oled4pcp.cfg are:"$'\n'
@@ -160,7 +160,7 @@ case $VER in
         ;;
 esac
 
-sudo wget -q https://raw.githubusercontent.com/peteS-UK/EvoSabre-DAC-PCP/main/tcz/$tczname -O /etc/sysconfig/tcedir/optional/$tczname
+sudo wget -q https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/tcz/$tczname -O /etc/sysconfig/tcedir/optional/$tczname
 
 #Check if extension is set already
 while read line; do
@@ -178,15 +178,15 @@ fi
 mkdir ~/.oled4pcp/fonts 2>>/dev/null
 
 echo "Moving Files to home/.oled4pcp"
-wget -q https://raw.githubusercontent.com/peteS-UK/EvoSabre-DAC-PCP/main/home/oled4pcp_4.py -O ~/.oled4pcp/oled4pcp_4.py
-wget -q https://raw.githubusercontent.com/peteS-UK/EvoSabre-DAC-PCP/main/home/helper.py -O ~/.oled4pcp/helper.py
-wget -q https://raw.githubusercontent.com/peteS-UK/EvoSabre-DAC-PCP/main/home/audiophonics_logo_256_64.bmp -O ~/.oled4pcp/audiophonics_logo_256_64.bmp
-wget -q https://raw.githubusercontent.com/peteS-UK/EvoSabre-DAC-PCP/main/home/pcp_logo_256_64.bmp -O ~/.oled4pcp/pcp_logo_256_64.bmp
-wget -q https://raw.githubusercontent.com/peteS-UK/EvoSabre-DAC-PCP/main/home/audiophonics_logo_128_64.bmp -O ~/.oled4pcp/audiophonics_logo_128_64.bmp
-wget -q https://raw.githubusercontent.com/peteS-UK/EvoSabre-DAC-PCP/main/home/pcp_logo_128_64.bmp -O ~/.oled4pcp/pcp_logo_128_64.bmp
+wget -q https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/home/oled4pcp_4.py -O ~/.oled4pcp/oled4pcp_4.py
+wget -q https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/home/helper.py -O ~/.oled4pcp/helper.py
+wget -q https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/home/audiophonics_logo_256_64.bmp -O ~/.oled4pcp/audiophonics_logo_256_64.bmp
+wget -q https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/home/pcp_logo_256_64.bmp -O ~/.oled4pcp/pcp_logo_256_64.bmp
+wget -q https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/home/audiophonics_logo_128_64.bmp -O ~/.oled4pcp/audiophonics_logo_128_64.bmp
+wget -q https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/home/pcp_logo_128_64.bmp -O ~/.oled4pcp/pcp_logo_128_64.bmp
 mkdir ~/.oled4pcp/fonts 2>>/dev/null
-wget -q https://raw.githubusercontent.com/peteS-UK/EvoSabre-DAC-PCP/main/home/fonts/arial.ttf -O ~/.oled4pcp/fonts/arial.ttf
-wget -q https://raw.githubusercontent.com/peteS-UK/EvoSabre-DAC-PCP/main/home/fonts/fontawesome-webfont.ttf -O ~/.oled4pcp/fonts/fontawesome-webfont.ttf
+wget -q https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/home/fonts/arial.ttf -O ~/.oled4pcp/fonts/arial.ttf
+wget -q https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/home/fonts/fontawesome-webfont.ttf -O ~/.oled4pcp/fonts/fontawesome-webfont.ttf
 
 #Check if USER_COMMAND_1 is set already
 while read line; do
