@@ -88,6 +88,8 @@ progress_position = 3
 
 A line has up to three items: `lineN` (also writable as `lineN_left`), `lineN_center`, `lineN_right`. One item honours `lineN_scroll`/`lineN_align`; several items pin left/centre/right when they fit, otherwise they join with 3-space gaps and scroll as one line (per-item fonts are preserved). Multi-item lines never honour `lineN_scroll` alone — scrolling is automatic on overflow. `lineN_<slot>_font` overrides the font file per item (e.g. icon fonts).
 
+Status icons are automatic, not configured: any static item showing `{volume}` gains the speaker icon and any showing `{sys.ip}` gains the network icon (link/wifi follows the connection), glued directly left of its value as one block. Single-item static lines get them too. Scrolling/overflow lines never show icons.
+
 Per-line keys:
 
 | Key | Meaning | Default |
@@ -106,7 +108,7 @@ Per-line keys:
 | `progress_position` (page) | bar after line N (`0` = top strip, `≥ lines` = bottom strip); empty = no bar | unset |
 | `progress_h` (page, or `progress_h` in the display section, default `3`) | bar thickness in px | `3` |
 
-Line 1 renders white, other lines render dimmed — the historical colour scheme. Avoid fast-changing placeholders (`{elapsed_str}`, `{sys.time}`) in *scrolling* lines: the line is rebuilt when its text changes, which restarts the scroll.
+Line 1 renders white, other lines render dimmed — the historical colour scheme. Clock/elapsed ticks refresh static text in place without resetting scrolling or page rotation; only a real track/state change rebuilds scrollers from the start. Avoid fast-changing placeholders (`{elapsed_str}`, `{sys.time}`) in *scrolling* lines anyway: a changed scroll text still rebuilds that line from the beginning.
 
 ### Row heights — one system
 
@@ -116,7 +118,7 @@ There is exactly one layout mechanism. Slots stack top-down; each slot is `h% ×
 - Leftover space (explicit heights summing under 100) becomes **equal gaps between rows**; a single row is centred instead. Totals over 100 overlap rows equally (handy for fonts with generous leading). One global rule on purpose: per-row tweaks belong in `lineN_dy`.
 - Inside its slot the glyph is anchored by `lineN_valign`; static x comes from `lineN_align` (default `left`) or `lineN_x`.
 
-The shipped pages set every `h` explicitly (35/32/33 playing, 65/35 idle on 64px panels), which reproduces the historical rows. The progress bar is an overlay strip — it never reserves space, so leave room for it in the layout. Retired in favour of this system: absolute `lineN_y`, the old pixel-position keys for text rows, state-level `footer`/`footer_right`/`footer_align`/`show_progress`, and `progress_bottom`.
+The shipped pages set every `h` explicitly (35/32/33 playing, 65/35 idle on 64px panels), which reproduces the historical rows. The progress bar is an overlay strip — it never reserves space, so leave room for it in the layout. Retired in favour of this system: absolute `lineN_y`, the old pixel-position keys for text rows, the fixed icon positions (`time_ip_logo_xy`, `time_vol_icon_xy`, `title_line3_volume_icon_xy` — icons are automatic now, see above), state-level `footer`/`footer_right`/`footer_align`/`show_progress`, and `progress_bottom`.
 
 Known approximations vs the old screens (all tunable above): the SSD1306 progress bar moves from mid-screen to the bottom strip; the idle clock/IP/volume sit in rows instead of free 2D positions (volume shares line 2 with the IP, left/right); whitespace in footers collapses to single spaces.
 

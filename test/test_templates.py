@@ -108,12 +108,37 @@ check("page.idle", [(l["template"], l["center"], l["right"]) for l in idle],
 check("page.idle-static", [(l["scroll"], l["align"]) for l in idle],
       [(False, "center"), (False, "left")])
 check("missing-page", helper.get_page_lines(cfg2, "page.nope"), [])
+for _s in cfg2.sections():
+    for _k in ("time_ip_logo_xy", "time_vol_icon_xy", "title_line3_volume_icon_xy"):
+        check("retired-%s-%s" % (_s, _k), cfg2.has_option(_s, _k), False)
 
 # --- one row-height system: explicit wins, rest splits equally ---
 check("dist-all", helper.distribute_heights([40.0, 30.0, 20.0], 3), [40.0, 30.0, 20.0])
 check("dist-one", helper.distribute_heights([50.0, None, None], 3), [50.0, 25.0, 25.0])
 check("dist-none", helper.distribute_heights([None, None], 2), [50.0, 50.0])
 check("dist-over", helper.distribute_heights([60.0, 60.0], 2), [60.0, 60.0])
+
+# --- stable sig: clock/elapsed ticks must not reset scrollers ---
+c_tick = dict(c)
+c_tick["elapsed"] = c_tick["elapsed"] + 1.0
+c_tick["elapsed_str"] = helper.format_mmss(c_tick["elapsed"])
+c_tick["sys.time"] = "21:03:12"
+check("stable-ignores-tick",
+      helper.render_template("{elapsed_str}{dura_val}", helper.stable_context(c_tick)),
+      helper.render_template("{elapsed_str}{dura_val}", helper.stable_context(c)))
+check("stable-keeps-track",
+      helper.render_template("{title}", helper.stable_context(c_tick)), "So What")
+check("volatile-still-renders",
+      helper.render_template("{elapsed_str}{dura_val}", c_tick), "3:13 / 5:27")
+
+# --- status icons glued to their values ---
+check("icon-volume", helper.slot_status_icon("{volume}"), "volume")
+check("icon-volume-alias", helper.slot_status_icon("{mixer volume}"), "volume")
+check("icon-volume-fallback", helper.slot_status_icon("{volume|?}"), "volume")
+check("icon-network", helper.slot_status_icon("{sys.ip}"), "network")
+check("icon-none", helper.slot_status_icon("{title}"), None)
+check("icon-none-multi", helper.slot_status_icon("{elapsed_str}{dura_val}"), None)
+check("icon-empty", helper.slot_status_icon(""), None)
 
 # --- items / pause / progress ---
 check("elapsed-ref", helper.references_elapsed("{elapsed_str}{dura_val}"), True)

@@ -282,7 +282,12 @@ class Scroller:
         self.must_scroll = self.max_pos > 0
 
     def __del__(self):
-        self.image_composition.remove_image(self.rendered_image)
+        # Image may already be gone (clear_page_handles removes it first);
+        # destructor must never raise. ponytail: broad catch, GC context.
+        try:
+            self.image_composition.remove_image(self.rendered_image)
+        except Exception:
+            pass
 
     def tick(self, redraw=True):
         # Repeats the following sequence:
@@ -626,6 +631,29 @@ def distribute_heights(explicit, n):
     return out
 
 
+VOLATILE_CONTEXT_KEYS = ("time", "elapsed", "elapsed_str", "remaining_str", "sys.time")
+
+
+def stable_context(ctx):
+    """ctx copy with per-second ticking values blanked. Rendered templates
+    from this decide scroller rebuilds / page rotation, so a clock tick
+    doesn't reset scrolling (volatile text itself still refreshes)."""
+    return {k: ("" if k in VOLATILE_CONTEXT_KEYS else v) for k, v in ctx.items()}
+
+
+def slot_status_icon(template):
+    """Status icon bound to a line item's value: 'volume' for {volume} items,
+    'network' for {sys.ip} items, else None. These icons always meant those
+    values (legacy drew them as one string with the text)."""
+    for m in _TEMPLATE_RE.finditer(template or ""):
+        key = m.group(1).split("|")[0].strip()
+        if key in ("volume", "mixer volume"):
+            return "volume"
+        if key == "sys.ip":
+            return "network"
+    return None
+
+
 def references_elapsed(template):
     """True if the template shows elapsed playback time (pause substitutes
     the glyph for exactly these items)."""
@@ -716,9 +744,6 @@ class Display:
     vol_screen_icon_xy = (0, 0)
     vol_screen_value_y = 0
     vol_screen_rect = (0, 0, 0, 0)
-    title_line3_volume_icon_xy = (0, 0)
-    time_ip_logo_xy = (0, 0)
-    time_vol_icon_xy = (0, 0)
     scroll_unit = 0
     width = 0
     height = 0

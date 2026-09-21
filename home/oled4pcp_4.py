@@ -124,11 +124,6 @@ display.serial_interface = config[oled]["serial_interface"]
 display.vol_screen_icon_xy = helper.parse_int_tuple(config[oled]["vol_screen_icon_xy"])
 display.vol_screen_value_y = int(config[oled]["vol_screen_value_y"])
 display.vol_screen_rect = helper.parse_int_tuple(config[oled]["vol_screen_rect"])
-display.title_line3_volume_icon_xy = helper.parse_int_tuple(
-    config[oled]["title_line3_volume_icon_xy"]
-)
-display.time_ip_logo_xy = helper.parse_int_tuple(config[oled]["time_ip_logo_xy"])
-display.time_vol_icon_xy = helper.parse_int_tuple(config[oled]["time_vol_icon_xy"])
 display.scroll_speed = int(config[oled]["scroll_speed"])
 display.serial_params = config[oled]["serial_params"]
 display.device_params = config[oled]["device_params"]
@@ -369,6 +364,7 @@ def effective_slots(page_lines):
 live_scrolls = []
 live_statics = []
 live_key = None
+live_stable_key = None
 live_synchroniser = None
 live_composition = None
 page_index = 0
@@ -393,6 +389,52 @@ def clear_page_handles():
     live_statics = []
 
 
+def _add_scroller(composition, ci, key, carried):
+    """New Scroller for ci; on volatile-only refreshes inherit position and
+    phase from the same line's old scroller so scrolling continues. A carried
+    WAIT_SYNC was ready on the discarded synchroniser, so mark it ready on
+    the new one too -- otherwise all-busy fresh syncs deadlock in WAIT_SYNC
+    (scroll freezes after one pass, page never rotates)."""
+    sc = helper.Scroller(
+        composition, ci, 20, live_synchroniser, display.scroll_speed
+    )
+    old = carried.get(key)
+    if old is not None:
+        sc.image_x_pos = old.image_x_pos
+        sc.ticks = old.ticks
+        sc.state = old.state
+        sc.cycles = old.cycles
+        if old.state == helper.Scroller.WAIT_SYNC:
+            live_synchroniser.ready(sc)
+        sc.render()
+    sc.scroll_key = key
+    live_scrolls.append(sc)
+
+
+def _icon_gap(text_font):
+    try:
+        return max(2, int(text_font.getlength(" ")))
+    except Exception:
+        return 4
+
+
+def _slot_icon(slot_template, ctx):
+    """(glyph, font, width) status icon for a line item, or None. Network
+    icon follows wired/wifi at build time, so it stays correct."""
+    kind = helper.slot_status_icon(slot_template)
+    if kind is None:
+        return None
+    if kind == "volume":
+        glyph = volume_logo
+    else:
+        glyph = wifi_logo if ctx.get("sys.wifi") == "wifi" else link_logo
+    try:
+        w = font_logo.getlength(glyph)
+    except Exception:
+        w = 0
+    return (glyph, font_logo, w)
+
+
 def item_text(line, slot, ctx, paused):
     key = "template" if slot == "left" else slot
     text = helper.render_template(line.get(key, ""), ctx)
@@ -401,8 +443,14 @@ def item_text(line, slot, ctx, paused):
     return text, False
 
 
-def build_page_handles(composition, state, page, ctx):
+def build_page_handles(composition, state, page, ctx, carry_scroll=False):
     global live_scrolls, live_statics, live_synchroniser, live_composition
+    carried = {}
+    if carry_scroll:
+        for s in live_scrolls:
+            k = getattr(s, "scroll_key", None)
+            if k is not None:
+                carried[k] = s
     clear_page_handles()
     live_composition = composition
     live_synchroniser = helper.Synchroniser()
@@ -442,18 +490,33 @@ def build_page_handles(composition, state, page, ctx):
         if multi:
             widths = {}
             fonts = {}
+            icons = {}
             for slot in ("left", "center", "right"):
                 fonts[slot] = _item_font(slot)
+                icons[slot] = _slot_icon(
+                    line.get("template" if slot == "left" else slot, ""), ctx)
                 try:
-                    widths[slot] = fonts[slot].getlength(texts[slot]) if texts[slot] else 0
+                    w = fonts[slot].getlength(texts[slot]) if texts[slot].strip() else 0
                 except Exception:
-                    widths[slot] = 0
+                    w = 0
+                if icons[slot] and texts[slot].strip():
+                    w += icons[slot][2] + _icon_gap(fonts[slot])
+                widths[slot] = w
             if sum(widths.values()) <= display.width:
                 for slot, x in (("left", 0),
                                 ("center", int((display.width - widths["center"]) / 2)),
                                 ("right", int(display.width - widths["right"]))):
-                    if not texts[slot]:
+                    if not texts[slot].strip():
                         continue
+                    if icons[slot]:
+                        glyph, ifont, iw = icons[slot]
+                        img = ComposableImage(
+                            helper.TextImage(device, glyph, font=ifont, fill=lightfill).image,
+                            position=(max(0, x), y),
+                        )
+                        composition.add_image(img)
+                        live_statics.append(img)
+                        x += iw + _icon_gap(fonts[slot])
                     img = ComposableImage(
                         helper.TextImage(device, texts[slot], font=fonts[slot], fill=fill).image,
                         position=(max(0, x), y),
@@ -469,9 +532,8 @@ def build_page_handles(composition, state, page, ctx):
                 (texts["right"], fonts["right"]),
             ], fill)
             ci = ComposableImage(img, position=(0, y))
-            live_scrolls.append(helper.Scroller(
-                composition, ci, 20, live_synchroniser, display.scroll_speed
-            ))
+            _add_scroller(composition, ci,
+                          (page.get("section"), idx, combined), carried)
             continue
 
         text = texts["left"]
@@ -480,25 +542,40 @@ def build_page_handles(composition, state, page, ctx):
                 helper.TextImage(device, text, font=font, fill=fill).image,
                 position=(0, y),
             )
-            live_scrolls.append(helper.Scroller(
-                composition, ci, 20, live_synchroniser, display.scroll_speed
-            ))
+            _add_scroller(composition, ci,
+                          (page.get("section"), idx, text), carried)
         else:
+            icon = _slot_icon(line.get("template", ""), ctx)
+            if icon and not text.strip():
+                icon = None
             try:
                 x = int(line["x"]) if str(line.get("x", "")) != "" else None
             except Exception:
                 x = None
+            try:
+                tw = font.getlength(text)
+            except Exception:
+                tw = 0
+            gap = _icon_gap(font) if icon else 0
+            iw = icon[2] if icon else 0
             if x is None:
-                try:
-                    w = font.getlength(text)
-                except Exception:
-                    w = 0
                 align = (line.get("align") or "left").strip().lower()
                 x = 0
                 if align == "center":
-                    x = int((display.width - w) / 2)
+                    x = int((display.width - (tw + iw + gap)) / 2)
                 elif align == "right":
-                    x = int(display.width - w)
+                    x = int(display.width - (tw + iw + gap))
+            if icon:
+                glyph, ifont, _ = icon
+                img = ComposableImage(
+                    helper.TextImage(device, glyph, font=ifont, fill=lightfill).image,
+                    position=(max(0, x), y + helper.valign_offset(
+                        line.get("valign", "top"), slot_h,
+                        helper.TextImage(device, glyph, font=ifont).height)),
+                )
+                composition.add_image(img)
+                live_statics.append(img)
+                x += iw + gap
             img = ComposableImage(
                 helper.TextImage(device, text, font=font, fill=fill).image,
                 position=(max(0, x), y + helper.valign_offset(
@@ -888,34 +965,9 @@ lastrun_time = 0
 ip_screen_composition = ImageComposition(device)
 play_screen_composition = ImageComposition(device)
 volume_screen_composition = ImageComposition(device)
-
-if not is_wifi:
-    # LAN IP Address
-    network_logo = link_logo
-else:
-    # Wifi IP Address
-    network_logo = wifi_logo
-
-ip_screen_composition.add_image(
-    ComposableImage(
-        helper.TextImage(device, network_logo, font=font_logo, fill=lightfill).image,
-        position=display.time_ip_logo_xy,
-    )
-)
-# NOTE: player IP text is a templated line ({sys.ip}) now, not a static image.
-if not song_data.fixed_volume:
-    ip_screen_composition.add_image(
-        ComposableImage(
-            helper.TextImage(device, volume_logo, font=font_logo, fill=lightfill).image,
-            position=display.time_vol_icon_xy,
-        )
-    )
-    play_screen_composition.add_image(
-        ComposableImage(
-            helper.TextImage(device, volume_logo, font=font_logo, fill=lightfill).image,
-            position=display.title_line3_volume_icon_xy,
-        )
-    )
+# NOTE: network/volume icons are templated-line items now (built beside their
+# value in build_page_handles), not fixed-xy statics, so they stay glued to
+# the text. Page backgrounds start empty here.
 
 try:
     while True:
@@ -973,24 +1025,38 @@ try:
         wait_scroll = helper.parse_bool(page_opts["wait_for_scroll"], True)
         composition = play_screen_composition if state == "playing" else ip_screen_composition
 
-        def _rendered(pg):
+        def _rendered(pg, c):
             out = []
             for l in pg["lines"]:
-                out.append(helper.render_template(l.get("template", ""), ctx))
-                out.append(helper.render_template(l.get("center", ""), ctx))
-                out.append(helper.render_template(l.get("right", ""), ctx))
+                out.append(helper.render_template(l.get("template", ""), c))
+                out.append(helper.render_template(l.get("center", ""), c))
+                out.append(helper.render_template(l.get("right", ""), c))
             return out
 
         # Render every page (cheap string ops) to detect content changes.
-        rendered_pages = [_rendered(pg) for pg in pages]
-        content_sig = (state, tuple(tuple(rp) for rp in rendered_pages))
-        if content_sig != live_key or live_synchroniser is None:
-            # New track / state / data: restart rotation from the first page.
+        # Stable sig (clock/elapsed blanked) gates scroller rebuilds and
+        # rotation resets; a volatile-only tick refreshes text but keeps
+        # scroller positions and rotation progress. paused is in the sig so
+        # the pause glyph swaps immediately.
+        sctx = helper.stable_context(ctx)
+        paused_sig = song_data.mode == "pause"
+        stable_sig = (state, paused_sig,
+                      tuple(tuple(_rendered(pg, sctx)) for pg in pages))
+        content_sig = (state, paused_sig,
+                       tuple(tuple(_rendered(pg, ctx)) for pg in pages))
+        if stable_sig != live_stable_key or live_synchroniser is None:
+            # New track / state: restart rotation from the first page.
+            live_stable_key = stable_sig
             live_key = content_sig
             page_index = 0
             cycle_count = 0
             permit_screen_change = True
             build_page_handles(composition, state, pages[page_index], ctx)
+        elif content_sig != live_key:
+            # Clock/elapsed tick: refresh text, keep scrollers + rotation.
+            live_key = content_sig
+            build_page_handles(composition, state, pages[page_index], ctx,
+                               carry_scroll=True)
 
         if (
             len(pages) > 1
