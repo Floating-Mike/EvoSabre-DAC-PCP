@@ -9,11 +9,11 @@ wget -q https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/ho
 
 echo "What OLED device are you configuring?  Currently defined sections in oled4pcp.cfg are:"$'\n'
 
-while read line; do
-	echo $line | grep -q "\["
+while IFS= read -r line; do
+	echo "$line" | grep -q "^\["
         if [ $? -eq 0  ]; then
-            if [ $line != "[CONFIG]" ]; then
-        	    echo $line  | sed 's/[[]//g' | sed 's/[]]//g'
+            if [ "$line" != "[CONFIG]" ]; then
+        	    echo "$line"  | sed 's/[[]//g' | sed 's/[]]//g'
             fi
         fi
 done < ~/.oled4pcp/oled4pcp.cfg
@@ -30,10 +30,10 @@ while true; do
 done
 
 #Check if oled.cfg contains a section heading for the oled device
-while read line; do
-	echo $line | grep -q $oleddevice
+while IFS= read -r line; do
+	echo "$line" | grep -F -x -q -- "[$oleddevice]"
         if [ $? -eq 0 ]; then
-        	section=$(echo $line)
+        	section=$(echo "$line")
         fi
 done < ~/.oled4pcp/oled4pcp.cfg
 
@@ -45,8 +45,8 @@ if [ ${#section} = 0 ]; then
 else
     LINENO=0
     # find the existing section heading
-    while read line; do
-        echo $line | grep -q $oleddevice
+    while IFS= read -r line; do
+        echo "$line" | grep -F -x -q -- "[$oleddevice]"
             if [ $? -eq 0 ]; then
                 SECTIONLINE=$LINENO
             fi
@@ -57,10 +57,10 @@ else
     sed '1,'$SECTIONLINE'd' ~/.oled4pcp/oled4pcp.cfg > ~/tmp
 
     # find the serial_interface for the section
-    while read line; do
-        echo $line | grep -q "serial_interface"
+    while IFS= read -r line; do
+        echo "$line" | grep -F -q -- "serial_interface"
             if [ $? -eq 0  ]; then
-                si=$(echo $line | tr [:lower:] [:upper:] | awk -F'SERIAL_INTERFACE=' '{print $2}') 
+                si=$(echo "$line" | tr [:lower:] [:upper:] | awk -F'SERIAL_INTERFACE=' '{print $2}') 
                 break
             fi
     done < ~/tmp
@@ -69,17 +69,17 @@ fi
 rm -f tmp
 
 # Update oled4pcp.cfg with new oled section name
-while read line; do
-    echo $line | grep -q oled_section
+while IFS= read -r line; do
+    echo "$line" | grep -F -q -- oled_section
         if [ $? -eq 0 ]; then
-  	        OS=$(echo $line)
+   	        OS=$(echo "$line")
             break
         fi
 done < ~/.oled4pcp/oled4pcp.cfg
 
 sed -i "s/$OS/oled_section=$oleddevice/" ~/.oled4pcp/oled4pcp.cfg
 
-if [ "$si" == "" ]; then
+if [ "$si" = "" ]; then
 
     while true; do
         echo $'\n'
@@ -99,14 +99,14 @@ echo $'\n'
 
 echo "Installing python3 and freetype extension"
 
-while read line; do
-    echo $line | grep -q PCPVERS
+while IFS= read -r line; do
+    echo "$line" | grep -F -q -- PCPVERS
         if [ $? -eq 0 ]; then
-  	        VERLINE=$(echo $line)
+   	        VERLINE=$(echo "$line")
         fi
 done < /usr/local/etc/pcp/pcpversion.cfg
 
-VER=$(echo $VERLINE | awk -F'PCPVERS="piCorePlayer' '{print $2}' | sed 's/"//g' | sed -e 's/^[[:space:]]*//')
+VER=$(echo "$VERLINE" | awk -F'PCPVERS="piCorePlayer' '{print $2}' | sed 's/"//g' | sed -e 's/^[[:space:]]*//')
 
 case $VER in
     11*)
@@ -163,10 +163,10 @@ esac
 sudo wget -q https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/tcz/$tczname -O /etc/sysconfig/tcedir/optional/$tczname
 
 #Check if extension is set already
-while read line; do
-    echo $line | grep -q $tczname
+while IFS= read -r line; do
+    echo "$line" | grep -F -q -- "$tczname"
         if [ $? -eq 0 ]; then
-  	        EXTENSION="INSTALLED"
+   	        EXTENSION="INSTALLED"
             break
         fi
 done < /etc/sysconfig/tcedir/onboot.lst
@@ -189,17 +189,17 @@ wget -q https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/ho
 wget -q https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/home/fonts/fontawesome-webfont.ttf -O ~/.oled4pcp/fonts/fontawesome-webfont.ttf
 
 #Check if USER_COMMAND_1 is set already
-while read line; do
-    echo $line | grep -q USER_COMMAND_1
+while IFS= read -r line; do
+    echo "$line" | grep -F -q -- USER_COMMAND_1
         if [ $? -eq 0 ]; then
-  	        UC1=$(echo $line)
+   	        UC1=$(echo "$line")
             break
         fi
 done < /usr/local/etc/pcp/pcp.cfg
 
-UC_LINE=$(echo $UC1 | awk -F'USER_COMMAND_1=' '{print $2}' | sed 's/"//g')
+UC_LINE=$(echo "$UC1" | awk -F'USER_COMMAND_1=' '{print $2}' | sed 's/"//g')
 
-if [ "$UC_LINE" == "" ]; then
+if [ "$UC_LINE" = "" ]; then
     # Command line is blank, so update it
     echo $'\n'
     echo "Updating User Command"
@@ -210,12 +210,12 @@ else
 fi
 
 
-if [ $si == "I2C" ]; then
+if [ "$si" = "I2C" ]; then
 
     echo "Enabling I2C Modules"
     #Check if extension is set already
-    while read line; do
-        echo $line | grep -q "/sbin/modprobe i2c-dev"
+    while IFS= read -r line; do
+        echo "$line" | grep -F -q -- "/sbin/modprobe i2c-dev"
             if [ $? -eq 0 ]; then
                 MODPROBE="INSTALLED"
                 break
@@ -230,7 +230,7 @@ if [ $si == "I2C" ]; then
 fi
 
 
-if [ $si == "SPI" ]; then
+if [ "$si" = "SPI" ]; then
 
     # SPI device.  No setup needed for I2C as it's already enabled in PCP
 
@@ -246,26 +246,26 @@ if [ $si == "SPI" ]; then
 
     mount /mnt/mmcblk0p1
 
-    if [ $yn == "Y" ]; then
+    if [ "$yn" = "Y" ]; then
 
-        read line < /mnt/mmcblk0p1/cmdline.txt
+        read -r line < /mnt/mmcblk0p1/cmdline.txt
         newline=$line" spidev.bufsiz=8192"
-        echo -n $newline > /mnt/mmcblk0p1/cmdline.txt
+        echo -n "$newline" > /mnt/mmcblk0p1/cmdline.txt
     fi
 
     # Does config.txt already contain spi
-    while read line; do
-        cleanline=$(echo $line  | sed 's/[[:space:]]*//g')
-        echo $cleanline | grep -q spi=
+    while IFS= read -r line; do
+        cleanline=$(echo "$line"  | sed 's/[[:space:]]*//g')
+        echo "$cleanline" | grep -F -q -- spi=
             if [ $? -eq 0 ]; then
-                echo $cleanline | grep -q dtparam
+                echo "$cleanline" | grep -F -q -- dtparam
                 if [ $? -eq 0 ]; then
-                    spi=$(echo $line)
+                    spi=$(echo "$line")
                 fi
             fi
     done < /mnt/mmcblk0p1/config.txt
 
-    if [ "$spi" == "" ]; then
+    if [ "$spi" = "" ]; then
     # no entry for SPI, so add one
         echo "Adding dtparam=spi=on to config.txt" 
         mv /mnt/mmcblk0p1/config.txt /mnt/mmcblk0p1/config.sav
