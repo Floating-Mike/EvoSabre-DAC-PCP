@@ -476,7 +476,7 @@ def build_page_handles(composition, state, page, ctx):
         text = texts["left"]
         if helper.parse_bool(line.get("scroll", True), True):
             ci = ComposableImage(
-                helper.TextImage(device, text, font=fonts["left"], fill=fill).image,
+                helper.TextImage(device, text, font=font, fill=fill).image,
                 position=(0, y),
             )
             live_scrolls.append(helper.Scroller(
@@ -489,7 +489,7 @@ def build_page_handles(composition, state, page, ctx):
                 x = None
             if x is None:
                 try:
-                    w = fonts["left"].getlength(text)
+                    w = font.getlength(text)
                 except Exception:
                     w = 0
                 align = (line.get("align") or "left").strip().lower()
@@ -499,10 +499,10 @@ def build_page_handles(composition, state, page, ctx):
                 elif align == "right":
                     x = int(display.width - w)
             img = ComposableImage(
-                helper.TextImage(device, text, font=fonts["left"], fill=fill).image,
+                helper.TextImage(device, text, font=font, fill=fill).image,
                 position=(max(0, x), y + helper.valign_offset(
                     line.get("valign", "top"), slot_h,
-                    helper.TextImage(device, text, font=fonts["left"]).height)),
+                    helper.TextImage(device, text, font=font).height)),
             )
             composition.add_image(img)
             live_statics.append(img)
