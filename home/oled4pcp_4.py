@@ -294,7 +294,8 @@ def fallback_clock_page():
         "h": "100", "x": "", "size": "", "size_pct": "", "fit_max": "",
         "scroll": False, "align": "center", "valign": "center", "dy": "0",
         "font": display.font_time, "center_font": "", "right_font": "",
-    }], "progress_position": "", "progress_h": ""}
+    }], "progress_position": "", "progress_h": "",
+        "opts": {"pages": "", "rotate_secs": "7.5", "wait_for_scroll": "true"}}
 
 
 def state_pages(state):
