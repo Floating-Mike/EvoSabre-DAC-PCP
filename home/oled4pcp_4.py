@@ -227,25 +227,31 @@ except Exception:
     logger.error("Unable to get ScreenSave CONTRAST")
 
 
-font_title_artist_line_1 = helper.make_font(
-    display.font_metadata, display.title_artist_line_1_font_size
-)
-font_title_artist_line_2 = helper.make_font(
-    display.font_metadata, display.title_artist_line_2_font_size
-)
-font_vol_large = helper.make_font(display.font_volume, display.vol_large_font_size)
-font_info = helper.make_font(display.font_info, display.info_font_size)
-font_connecting = helper.make_font(
-    display.font_connecting, display.connecting_font_size
-)
+try:
+    font_title_artist_line_1 = helper.make_font(
+        display.font_metadata, display.title_artist_line_1_font_size
+    )
+    font_title_artist_line_2 = helper.make_font(
+        display.font_metadata, display.title_artist_line_2_font_size
+    )
+    font_vol_large = helper.make_font(display.font_volume, display.vol_large_font_size)
+    font_info = helper.make_font(display.font_info, display.info_font_size)
+    font_connecting = helper.make_font(
+        display.font_connecting, display.connecting_font_size
+    )
 
-font_banner_logo = helper.make_font(
-    display.font_audiophonics, display.banner_logo_font_size
-)
-font_time_large = helper.make_font(display.font_time, display.time_large_font_size)
-font_time_small = helper.make_font(display.font_time, display.logo_font_size)
-font_logo = helper.make_font(display.font_logo, display.logo_font_size)
-font_logo_large = helper.make_font(display.font_logo, display.logo_large_font_size)
+    font_banner_logo = helper.make_font(
+        display.font_audiophonics, display.banner_logo_font_size
+    )
+    font_time_large = helper.make_font(display.font_time, display.time_large_font_size)
+    font_time_small = helper.make_font(display.font_time, display.logo_font_size)
+    font_logo = helper.make_font(display.font_logo, display.logo_font_size)
+    font_logo_large = helper.make_font(display.font_logo, display.logo_large_font_size)
+except Exception:
+    # Startup runs headless from a PCP user-command slot: stderr is lost, so
+    # report here or the log just ends mid-startup with no explanation.
+    logger.critical("Font loading failed (missing fonts dir?)", exc_info=True)
+    exit(1)
 
 # ---------------------------------------------------------------------------
 # Templated display: pages of {placeholder} lines per player state
@@ -648,7 +654,13 @@ pause_logo = "\uf04c"
 # clock			= "\uf017"
 
 
-default_gateway_interface = helper.get_default_gateway_inteface()
+try:
+    default_gateway_interface = helper.get_default_gateway_inteface()
+except Exception:
+    # Same headless-startup reasoning as font loading above: report and fail
+    # loudly instead of dying with a stderr-only traceback.
+    logger.critical("No usable network interface", exc_info=True)
+    exit(1)
 
 logger.info("Default Gateway Interface: %s", default_gateway_interface)
 
@@ -656,7 +668,7 @@ if default_gateway_interface[0:2] == "wl":
     logger.info("WiFi Network Detected")
     is_wifi = True
 else:
-    logger.info("Non WiFi WiFi Network Detected")
+    logger.info("Wired Network Detected")
     is_wifi = False
 
 
