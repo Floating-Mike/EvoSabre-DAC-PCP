@@ -4,7 +4,14 @@ echo "Setup for OLED for PCP on Raspberry Pi"
 echo ""
 
 mkdir ~/.oled4pcp 2>>/dev/null
-wget -q https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/home/oled4pcp.cfg -P ~/.oled4pcp  2>>/dev/null
+
+# All downloads are checked: a silent failure here used to leave stale files
+# behind with no warning. Any failure aborts before "Extension Installed".
+DL_FAIL=""
+dl() {
+    wget -q "$1" -O "$2" 2>>/dev/null || { echo "FAILED download: $1"; DL_FAIL=1; }
+}
+dl https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/home/oled4pcp.cfg ~/.oled4pcp/oled4pcp.cfg
 
 
 echo "What OLED device are you configuring?  Currently defined sections in oled4pcp.cfg are:"$'\n'
@@ -160,7 +167,7 @@ case $VER in
         ;;
 esac
 
-sudo wget -q https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/tcz/$tczname -O /etc/sysconfig/tcedir/optional/$tczname
+sudo wget -q https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/tcz/$tczname -O /etc/sysconfig/tcedir/optional/$tczname 2>>/dev/null || { echo "FAILED download: tcz/$tczname"; DL_FAIL=1; }
 
 #Check if extension is set already
 while IFS= read -r line; do
@@ -178,15 +185,15 @@ fi
 mkdir ~/.oled4pcp/fonts 2>>/dev/null
 
 echo "Moving Files to home/.oled4pcp"
-wget -q https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/home/oled4pcp_4.py -O ~/.oled4pcp/oled4pcp_4.py
-wget -q https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/home/helper.py -O ~/.oled4pcp/helper.py
-wget -q https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/home/audiophonics_logo_256_64.bmp -O ~/.oled4pcp/audiophonics_logo_256_64.bmp
-wget -q https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/home/pcp_logo_256_64.bmp -O ~/.oled4pcp/pcp_logo_256_64.bmp
-wget -q https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/home/audiophonics_logo_128_64.bmp -O ~/.oled4pcp/audiophonics_logo_128_64.bmp
-wget -q https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/home/pcp_logo_128_64.bmp -O ~/.oled4pcp/pcp_logo_128_64.bmp
+dl https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/home/oled4pcp_4.py ~/.oled4pcp/oled4pcp_4.py
+dl https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/home/helper.py ~/.oled4pcp/helper.py
+dl https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/home/audiophonics_logo_256_64.bmp ~/.oled4pcp/audiophonics_logo_256_64.bmp
+dl https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/home/pcp_logo_256_64.bmp ~/.oled4pcp/pcp_logo_256_64.bmp
+dl https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/home/audiophonics_logo_128_64.bmp ~/.oled4pcp/audiophonics_logo_128_64.bmp
+dl https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/home/pcp_logo_128_64.bmp ~/.oled4pcp/pcp_logo_128_64.bmp
 mkdir ~/.oled4pcp/fonts 2>>/dev/null
-wget -q https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/home/fonts/arial.ttf -O ~/.oled4pcp/fonts/arial.ttf
-wget -q https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/home/fonts/fontawesome-webfont.ttf -O ~/.oled4pcp/fonts/fontawesome-webfont.ttf
+dl https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/home/fonts/arial.ttf ~/.oled4pcp/fonts/arial.ttf
+dl https://raw.githubusercontent.com/Floating-Mike/EvoSabre-DAC-PCP/main/home/fonts/fontawesome-webfont.ttf ~/.oled4pcp/fonts/fontawesome-webfont.ttf
 
 #Check if USER_COMMAND_1 is set already
 while IFS= read -r line; do
@@ -274,6 +281,11 @@ if [ "$si" = "SPI" ]; then
 
     umount /mnt/mmcblk0p1
 
+fi
+
+if [ "$DL_FAIL" != "" ]; then
+    echo "One or more downloads failed - extension NOT installed. Check the network and re-run."
+    exit 1
 fi
 
 echo "Backing up PCP"

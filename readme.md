@@ -138,7 +138,7 @@ chmod +x ./SetupOLED4.sh
 ./SetupOLED4.sh
 ```
 
-This will execute a script to download and install the OLED control script and components and add the startup command for the script to the USER_COMMAND_1 entry in Tweaks in PCP. The setup script will detect your architecture and install the appropriate components, so you can use this on both 32 bit and 64 bit versions of PCP. All installation files will be placed under ~/.oled4pcp directory.
+This will execute a script to download and install the OLED control script and components and add the startup command for the script to the USER_COMMAND_1 entry in Tweaks in PCP. At boot the script waits up to 2 minutes for the network (wired or wifi DHCP) before failing loudly to the log — a missing route that early is a boot-timing issue, not a crash. The setup script will detect your architecture and install the appropriate components, so you can use this on both 32 bit and 64 bit versions of PCP. All installation files will be placed under ~/.oled4pcp directory.
 
 During installation, you're asked for your OLED device. For example, for EvoSabre, this is SSD1322 and for RaspDAC Mini, it's SSD1306. You can see the potentially supported device names at https://luma-oled.readthedocs.io/en/latest/.
 

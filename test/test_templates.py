@@ -140,6 +140,29 @@ check("icon-none", helper.slot_status_icon("{title}"), None)
 check("icon-none-multi", helper.slot_status_icon("{elapsed_str}{dura_val}"), None)
 check("icon-empty", helper.slot_status_icon(""), None)
 
+# --- boot-proof gateway lookup: bounded wait, any interface ---
+_real_gateways = helper.netifaces.gateways
+_flap = {"n": 0}
+def _flapping():
+    _flap["n"] += 1
+    if _flap["n"] < 3:
+        return {}
+    return {"default": {helper.netifaces.AF_INET: ("", "wlan0")}}
+helper.netifaces.gateways = _flapping
+try:
+    check("gateway-waits",
+          helper.get_default_gateway_inteface(timeout=10, interval=0.01), "wlan0")
+finally:
+    helper.netifaces.gateways = _real_gateways
+helper.netifaces.gateways = lambda: {}
+try:
+    helper.get_default_gateway_inteface(timeout=0.05, interval=0.01)
+    check("gateway-fails", "no-raise", "RuntimeError")
+except RuntimeError:
+    print("ok: gateway-fails")
+finally:
+    helper.netifaces.gateways = _real_gateways
+
 # --- items / pause / progress ---
 check("elapsed-ref", helper.references_elapsed("{elapsed_str}{dura_val}"), True)
 check("elapsed-no-ref", helper.references_elapsed("{duration_str}"), False)

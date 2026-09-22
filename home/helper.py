@@ -4,6 +4,7 @@ import socket
 import netifaces
 import sys
 import os
+import time
 from datetime import datetime
 
 from PIL import Image, ImageDraw, ImageFont
@@ -14,8 +15,31 @@ import requests
 import logging
 
 
-def get_default_gateway_inteface():
-    return netifaces.gateways()["default"][netifaces.AF_INET][1]
+def get_default_gateway_inteface(timeout=120, interval=2):
+    """IPv4 default-route interface, waiting out boot-time DHCP.
+
+    A PCP user-command slot runs before the network is up; without a route
+    there is nothing to display, so wait (bounded) instead of KeyError.
+    Interface-agnostic: covers wired and wifi DHCP alike. Raises
+    RuntimeError after `timeout` seconds so a dead network fails loudly.
+    """
+    waited = 0
+    last_error = None
+    while True:
+        try:
+            return netifaces.gateways()["default"][netifaces.AF_INET][1]
+        except Exception as e:  # no route yet at boot
+            last_error = e
+            if waited == 0:
+                logger.info("No default route yet, waiting for network ...")
+            elif waited % 30 == 0:
+                logger.info("Still waiting for network (%ds) ...", waited)
+            if waited >= timeout:
+                raise RuntimeError(
+                    "No IPv4 default route after %ds" % timeout
+                ) from last_error
+            time.sleep(interval)
+            waited += interval
 
 
 def process_params(item):
@@ -48,7 +72,8 @@ logging.getLogger("REQUESTS").setLevel(logging.ERROR)
 def get_lat_lng():
     try:
         url = "https://ipecho.io/my"
-        response = requests.get(url).json()
+        # timeout: boot-time DNS can stall indefinitely otherwise.
+        response = requests.get(url, timeout=5).json()
         return float(response["latitude"]), float(response["longitude"])
     except Exception:
         return 0.0, 0.0
@@ -64,7 +89,7 @@ def get_sunrise_data(lat, lng):
                 + str(lng)
                 + "&formatted=0"
             )
-            response = requests.get(url).json()
+            response = requests.get(url, timeout=5).json()
         except Exception:
             url = (
                 "http://api.sunrise-sunset.org/json?lat="
@@ -73,7 +98,7 @@ def get_sunrise_data(lat, lng):
                 + str(lng)
                 + "&formatted=0"
             )
-            response = requests.get(url).json()
+            response = requests.get(url, timeout=5).json()
     except Exception:
         return "unknown", "unknown"
 
@@ -154,11 +179,15 @@ def lms_request(lms_ip, lms_port, playermac, params, field=""):
     # logger.debug("data is %s", data)
     if len(field) > 0:
         response = requests.post(
-            "http://" + lms_ip + ":" + str(lms_port) + "/jsonrpc.js", data=data
+            "http://" + lms_ip + ":" + str(lms_port) + "/jsonrpc.js",
+            data=data,
+            timeout=5,
         ).json()["result"][field]
     else:
         response = requests.post(
-            "http://" + lms_ip + ":" + str(lms_port) + "/jsonrpc.js", data=data
+            "http://" + lms_ip + ":" + str(lms_port) + "/jsonrpc.js",
+            data=data,
+            timeout=5,
         ).json()["result"]
 
     return response
