@@ -24,7 +24,7 @@ The purpose of the script is to display information from the LMS on the OLED.
 
 ## Display templates
 
-What appears on screen is built from text templates with `{placeholders}`, configured per player state in `oled4pcp.cfg`. The config file is the single source of truth for what is displayed: the shipped `[state.*]`/`[page.*]` sections mimic the historical screens, so upgrading changes nothing until you edit them. With no usable definitions at all, a state shows a single centred clock line.
+What appears on screen is built from text templates with `{placeholders}`, configured per player state in `oled4pcp.cfg`. The config file is the single source of truth for what is displayed: the shipped `[state.*]`/`[page.*]` sections mimic the historical screens, so upgrading changes nothing until you edit them. Define `pages` for every state you use: a state with no usable pages shows a centred "Undefined Page" message and logs a warning; list the reserved `page.blank` for an intentionally blank screen.
 
 ### States
 
@@ -97,18 +97,20 @@ Per-line keys:
 | `lineN` / `lineN_left`, `lineN_center`, `lineN_right` | item templates | (a row needs at least one) |
 | `lineN_h` | row height, % of panel height (see below) | equal share of the remainder (below) |
 | `lineN_x` | absolute x in px — wins over `lineN_align` | unset |
-| `lineN_size` | glyph size in px | panel default for the row (display section) |
-| `lineN_size_pct` | glyph size as % of panel height | unset |
+| `lineN_scale` | glyph size as a ratio of the row height (`size_px = round(row_h × scale)`) | page/display `font_scale` |
+| `lineN_size` | glyph size in absolute px — escape hatch, wins over all scales | unset |
 | `lineN_fit_max` | shrink-to-fit from this px until the text fits (big clocks) | unset |
 | `lineN_scroll` | `true`/`false` — scrolling vs static (single-item lines) | `true` |
 | `lineN_align` | `left`/`center`/`right` — single-item static lines | `left` |
 | `lineN_valign` | `top`/`center`/`bottom` — glyph placement inside the slot | `top` |
 | `lineN_dy` | px nudge added to the computed y | `0` |
-| `lineN_font`, `lineN_<slot>_font` | font file override | state default (`font_metadata`; clocks use `font_time`) |
+| `lineN_font`, `lineN_<slot>_font` | font file override | page `font`, else display `font_default` |
+| `font` (page) | typeface for the page | display `font_default` |
+| `font_scale` (page, or display section, default `0.7`) | fallback scale for rows without `lineN_scale`/`lineN_size` | `0.7` |
 | `progress_position` (page) | bar after line N (`0` = top strip, `≥ lines` = bottom strip); empty = no bar | unset |
 | `progress_h` (page, or `progress_h` in the display section, default `3`) | bar thickness in px | `3` |
 
-Line 1 renders white, other lines render dimmed — the historical colour scheme. Clock/elapsed ticks refresh static text in place without resetting scrolling or page rotation; only a real track/state change rebuilds scrollers from the start. Avoid fast-changing placeholders (`{elapsed_str}`, `{sys.time}`) in *scrolling* lines anyway: a changed scroll text still rebuilds that line from the beginning.
+Line 1 renders white, other lines render dimmed — the historical colour scheme. Sizes follow the row: `size_px = round(row_height_px × scale)`, so the same page looks the same on any panel height (a clock that must fit a narrow panel pairs a generous scale with `lineN_fit_max`, which shrinks it until it fits the width). Clock/elapsed ticks refresh static text in place without resetting scrolling or page rotation; only a real track/state change rebuilds scrollers from the start. Avoid fast-changing placeholders (`{elapsed_str}`, `{sys.time}`) in *scrolling* lines anyway: a changed scroll text still rebuilds that line from the beginning.
 
 ### Row heights — one system
 
@@ -118,7 +120,7 @@ There is exactly one layout mechanism. Slots stack top-down; each slot is `h% ×
 - Leftover space (explicit heights summing under 100) becomes **equal gaps between rows**; a single row is centred instead. Totals over 100 overlap rows equally (handy for fonts with generous leading). One global rule on purpose: per-row tweaks belong in `lineN_dy`.
 - Inside its slot the glyph is anchored by `lineN_valign`; static x comes from `lineN_align` (default `left`) or `lineN_x`.
 
-The shipped pages set every `h` explicitly (35/32/33 playing, 65/35 idle on 64px panels), which reproduces the historical rows. The progress bar is an overlay strip — it never reserves space, so leave room for it in the layout. Retired in favour of this system: absolute `lineN_y`, the old pixel-position keys for text rows, the fixed icon positions (`time_ip_logo_xy`, `time_vol_icon_xy`, `title_line3_volume_icon_xy` — icons are automatic now, see above), state-level `footer`/`footer_right`/`footer_align`/`show_progress`, and `progress_bottom`.
+The shipped pages set every `h` explicitly (35/32/33 playing, 65/35 idle on 64px panels), which reproduces the historical rows. The progress bar is an overlay strip — it never reserves space, so leave room for it in the layout. Retired in favour of this system: absolute `lineN_y`, the old pixel-position keys for text rows, the fixed icon positions (`time_ip_logo_xy`, `time_vol_icon_xy`, `title_line3_volume_icon_xy` — icons are automatic now, see above), state-level `footer`/`footer_right`/`footer_align`/`show_progress`, `progress_bottom`, the panel-level template fallbacks (`title_artist_line_1_font_size`, `title_artist_line_2_font_size`, `info_font_size`, `time_large_font_size`), the clock face (`font_time`) and per-line `lineN_size_pct` — sizes now scale with the row (above); the info face is now `font_screensave`.
 
 Known approximations vs the old screens (all tunable above): the SSD1306 progress bar moves from mid-screen to the bottom strip; the idle clock/IP/volume sit in rows instead of free 2D positions (volume shares line 2 with the IP, left/right); whitespace in footers collapses to single spaces.
 

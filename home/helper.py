@@ -623,7 +623,7 @@ def get_page_lines(config, page_section):
             "h": g("line%d_h" % i, ""),
             "x": g("line%d_x" % i, ""),
             "size": g("line%d_size" % i, ""),
-            "size_pct": g("line%d_size_pct" % i, ""),
+            "scale": g("line%d_scale" % i, ""),
             "fit_max": g("line%d_fit_max" % i, ""),
             "scroll": parse_bool(g("line%d_scroll" % i, "true"), True),
             "align": g("line%d_align" % i, "left").strip().lower() or "left",
@@ -638,8 +638,9 @@ def get_page_lines(config, page_section):
 
 def get_page_options(config, page_section):
     """progress_position: empty = no bar; 0 = top strip; k = after line k;
-    >= number of lines = bottom strip."""
-    o = {"progress_position": "", "progress_h": ""}
+    >= number of lines = bottom strip. font/font_scale default the page's
+    typeface and slot-relative size (see resolve_line_font)."""
+    o = {"progress_position": "", "progress_h": "", "font": "", "font_scale": ""}
     if config.has_section(page_section):
         for k in o:
             if config.has_option(page_section, k):
@@ -753,7 +754,7 @@ def text_fits_width(text, font, max_width):
 
 def fit_font_size(font_name, text, max_size, max_width, min_size=8):
     """Largest size <= max_size at which text fits max_width. For big clocks
-    (size in % or fit_max) so seconds/12h/24h/font all fit without scrolling."""
+    (absolute size or fit_max) so seconds/12h/24h/font all fit without scrolling."""
     size = int(max_size)
     while size > int(min_size):
         f = make_font(font_name, size)
@@ -764,6 +765,59 @@ def fit_font_size(font_name, text, max_size, max_width, min_size=8):
             return f, size
         size -= 1
     return make_font(font_name, int(min_size)), int(min_size)
+
+
+# ---------------------------------------------------------------------------
+# Font scales: size_px = round(slot_h_px * scale). Scales are ratios of the
+# laid-out row height, so pages look the same on any panel height; lineN_size
+# (absolute px) remains as an escape hatch.
+# ---------------------------------------------------------------------------
+
+DEFAULT_FONT_SCALE = 0.7
+MIN_FONT_PX = 8
+MIN_SCALE = 0.2
+MAX_SCALE = 1.5
+
+
+def parse_scale(value, default=DEFAULT_FONT_SCALE):
+    try:
+        f = float(str(value).strip())
+    except Exception:
+        return default
+    if f < MIN_SCALE or f > MAX_SCALE:
+        return default
+    return f
+
+
+def scale_to_px(slot_h, scale, min_px=MIN_FONT_PX):
+    try:
+        return max(int(min_px), int(round(float(slot_h) * float(scale))))
+    except Exception:
+        return int(min_px)
+
+
+def resolve_line_font(line, slot_h, page, default_font, default_scale=DEFAULT_FONT_SCALE, slot=""):
+    """(font_file, px), pure. Size: line size > line scale > page scale >
+    default scale. File: line[/slot] > page > default."""
+    line = line or {}
+    page = page or {}
+    font_file = (line.get(slot + "_font") or "") if slot else ""
+    font_file = font_file or line.get("font") or page.get("font") or default_font
+    size = line.get("size", "")
+    if str(size).strip() != "":
+        try:
+            return font_file, int(size)
+        except Exception:
+            pass
+    raw = str(line.get("scale", "") or "").strip()
+    if raw == "":
+        raw = str(page.get("font_scale", "") or "").strip()
+    try:
+        default = float(default_scale)
+    except Exception:
+        default = DEFAULT_FONT_SCALE
+    scale = parse_scale(raw, default) if raw != "" else default
+    return font_file, scale_to_px(slot_h, scale)
 
 
 class Display:
@@ -785,19 +839,16 @@ class Display:
     vol_large_font_size = 0
     logo_font_size = 0
     logo_large_font_size = 0
-    title_artist_line_1_font_size = 0
-    title_artist_line_2_font_size = 0
-    info_font_size = 0
-    time_large_font_size = 0
+    font_scale = 0.7
+    screensave_font_size = 15
     stopped_polling_interval = 0
     playing_polling_interval = 0
-    font_metadata = ""
+    font_default = ""
     font_volume = ""
-    font_info = ""
+    font_screensave = ""
     font_connecting = ""
     font_audiophonics = ""
     font_logo = ""
-    font_time = ""
 
 
 class LMSTelnetServer(object):

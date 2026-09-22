@@ -135,23 +135,16 @@ display.connecting_font_size = int(config[oled]["connecting_font_size"])
 display.vol_large_font_size = int(config[oled]["vol_large_font_size"])
 display.logo_font_size = int(config[oled]["logo_font_size"])
 display.logo_large_font_size = int(config[oled]["logo_large_font_size"])
-display.title_artist_line_1_font_size = int(
-    config[oled]["title_artist_line_1_font_size"]
-)
-display.title_artist_line_2_font_size = int(
-    config[oled]["title_artist_line_2_font_size"]
-)
-display.info_font_size = int(config[oled]["info_font_size"])
-display.time_large_font_size = int(config[oled]["time_large_font_size"])
+display.font_scale = helper.parse_scale(config[oled].get("font_scale", "0.7"))
+display.screensave_font_size = int(config[oled].get("screensave_font_size", "15"))
 display.playing_polling_interval = int(config["CONFIG"]["playing_polling_interval"])
 display.stopped_polling_interval = int(config["CONFIG"]["stopped_polling_interval"])
-display.font_metadata = config[oled]["font_metadata"]
+display.font_default = config[oled]["font_default"]
 display.font_volume = config[oled]["font_volume"]
-display.font_info = config[oled]["font_info"]
+display.font_screensave = config[oled]["font_screensave"]
 display.font_connecting = config[oled]["font_connecting"]
 display.font_audiophonics = config[oled]["font_audiophonics"]
 display.font_logo = config[oled]["font_logo"]
-display.font_time = config[oled]["font_time"]
 
 song_data = helper.SongData()
 
@@ -228,14 +221,10 @@ except Exception:
 
 
 try:
-    font_title_artist_line_1 = helper.make_font(
-        display.font_metadata, display.title_artist_line_1_font_size
-    )
-    font_title_artist_line_2 = helper.make_font(
-        display.font_metadata, display.title_artist_line_2_font_size
-    )
     font_vol_large = helper.make_font(display.font_volume, display.vol_large_font_size)
-    font_info = helper.make_font(display.font_info, display.info_font_size)
+    font_screensave = helper.make_font(
+        display.font_screensave, display.screensave_font_size
+    )
     font_connecting = helper.make_font(
         display.font_connecting, display.connecting_font_size
     )
@@ -243,8 +232,6 @@ try:
     font_banner_logo = helper.make_font(
         display.font_audiophonics, display.banner_logo_font_size
     )
-    font_time_large = helper.make_font(display.font_time, display.time_large_font_size)
-    font_time_small = helper.make_font(display.font_time, display.logo_font_size)
     font_logo = helper.make_font(display.font_logo, display.logo_font_size)
     font_logo_large = helper.make_font(display.font_logo, display.logo_large_font_size)
 except Exception:
@@ -255,8 +242,8 @@ except Exception:
 
 # ---------------------------------------------------------------------------
 # Templated display: pages of {placeholder} lines per player state
-# (off / stopped / playing). Legacy pixel/font keys remain the defaults, so a
-# .cfg without [state.*]/[page.*] sections renders exactly as before.
+# (off / stopped / playing). Sizes are slot-relative (scale x row height),
+# so a .cfg without explicit sizes renders the same on any panel height.
 # ---------------------------------------------------------------------------
 
 def _dopt(section, key, default=""):
@@ -286,63 +273,66 @@ def current_sysinfo():
     }
 
 
-def fallback_clock_page():
-    # No usable definitions in the .cfg: one centred clock line. The legacy
-    # look comes from the uncommented [state.*]/[page.*] sections in the
-    # sample config, not from code.
-    return {"section": "fallback", "lines": [{
-        "template": "{sys.time}", "center": "", "right": "",
-        "h": "100", "x": "", "size": "", "size_pct": "", "fit_max": "",
-        "scroll": False, "align": "center", "valign": "center", "dy": "0",
-        "font": display.font_time, "center_font": "", "right_font": "",
+_undefined_warned = set()
+
+
+def undefined_page(opts):
+    # A state with no usable pages: centred message at 40% of screen height,
+    # default face. Scrolling degrades gracefully on narrow panels.
+    return {"section": "undefined", "lines": [{
+        "template": "Undefined Page", "center": "", "right": "",
+        "h": "100", "x": "", "size": "", "scale": "0.4", "fit_max": "",
+        "scroll": True, "align": "center", "valign": "center", "dy": "0",
+        "font": "", "center_font": "", "right_font": "",
     }], "progress_position": "", "progress_h": "",
-        "opts": {"pages": "", "rotate_secs": "7.5", "wait_for_scroll": "true"}}
+        "font": "", "font_scale": "",
+        "opts": opts}
 
 
 def state_pages(state):
     """Ordered [{section, lines, progress_*}] for a state, straight from the
-    .cfg. Empty when the state defines no usable pages (caller falls back to
-    a single clock line). [state.stopped]/[state.off] fall back to each
-    other when one is absent."""
+    .cfg. [state.stopped]/[state.off] fall back to each other when one is
+    absent. The reserved page.blank renders an intentionally blank screen.
+    A state with no usable pages shows an 'Undefined Page' message (and logs
+    a warning once per state section)."""
     section = helper.state_section_name(config, state)
     opts = helper.get_state_options(config, section)
     names = [p.strip() for p in opts["pages"].split(",") if p.strip()]
     pages = []
     for name in names:
+        if name == "page.blank":
+            popts = helper.get_page_options(config, name)
+            pages.append({"section": name, "lines": [],
+                          "progress_position": popts["progress_position"],
+                          "progress_h": popts["progress_h"],
+                          "font": popts["font"], "font_scale": popts["font_scale"],
+                          "opts": opts})
+            continue
         lines = helper.get_page_lines(config, name)
         if not lines:
             continue
         popts = helper.get_page_options(config, name)
         pages.append({"section": name, "lines": lines,
                       "progress_position": popts["progress_position"],
-                      "progress_h": popts["progress_h"], "opts": opts})
+                      "progress_h": popts["progress_h"],
+                      "font": popts["font"], "font_scale": popts["font_scale"],
+                      "opts": opts})
     if not pages:
-        pages = [fallback_clock_page()]
+        if section not in _undefined_warned:
+            logger.warning("%s has no usable pages -- showing 'Undefined Page'",
+                           section)
+            _undefined_warned.add(section)
+        pages = [undefined_page(opts)]
     return pages
 
 
-def line_font_for(line, idx, state, slot=""):
-    font_file = (line.get(slot + "_font") if slot else "") or line.get("font") or display.font_metadata
-    size = line.get("size", "")
-    size_pct = line.get("size_pct", "")
-    try:
-        if size != "":
-            return _font_for_size(font_file, int(size)), int(size)
-        if size_pct != "":
-            px = max(8, int(round(float(size_pct) / 100.0 * display.height)))
-            return _font_for_size(font_file, px), px
-    except Exception:
-        pass
-    if state == "playing":
-        if idx < 2:
-            falls = (font_title_artist_line_1, font_title_artist_line_2)
-            sizes = (display.title_artist_line_1_font_size,
-                     display.title_artist_line_2_font_size)
-            return falls[idx], sizes[idx]
-        return _font_for_size(font_file, display.info_font_size), display.info_font_size
-    if idx == 0:
-        return font_time_large, display.time_large_font_size
-    return font_time_small, display.logo_font_size
+def line_font_for(line, slot_h, page, slot=""):
+    """Slot-relative sizes: line size (px) > line scale > page scale >
+    display scale; file: line[/slot] > page > default. One ratio knob."""
+    font_file, px = helper.resolve_line_font(
+        line, slot_h, page or {}, display.font_default,
+        display.font_scale, slot)
+    return _font_for_size(font_file, px), px
 
 
 def effective_slots(page_lines):
@@ -464,7 +454,7 @@ def build_page_handles(composition, state, page, ctx, carry_scroll=False):
     slots = effective_slots(page["lines"])
     for idx, line in enumerate(page["lines"]):
         y, slot_h = slots[idx]
-        font, _ = line_font_for(line, idx, state)
+        font, _ = line_font_for(line, slot_h, page)
         # fit_max: shrink a static line until it fits (big clocks).
         try:
             fit_max = int(line.get("fit_max", "") or 0)
@@ -472,8 +462,11 @@ def build_page_handles(composition, state, page, ctx, carry_scroll=False):
             fit_max = 0
         if fit_max and not helper.parse_bool(line.get("scroll", True), True) and not line.get("center") and not line.get("right"):
             single = helper.render_template(line.get("template", ""), ctx) or " "
+            fit_file = helper.resolve_line_font(
+                line, slot_h, page, display.font_default,
+                display.font_scale)[0]
             font, _ = helper.fit_font_size(
-                line.get("font") or display.font_time, single, fit_max, display.width
+                fit_file, single, fit_max, display.width
             )
         texts, glyphs = {}, {}
         for slot in ("left", "center", "right"):
@@ -487,10 +480,10 @@ def build_page_handles(composition, state, page, ctx, carry_scroll=False):
 
         def _item_font(slot):
             if glyphs[slot]:
-                return _font_for_size(display.font_logo, _font_size_for(line, idx, state))
+                return _font_for_size(display.font_logo, _font_size_for(line, slot_h, page))
             if slot == "left":
                 return font
-            f, _ = line_font_for(line, idx, state, slot)
+            f, _ = line_font_for(line, slot_h, page, slot)
             return f
 
         if multi:
@@ -594,8 +587,8 @@ def build_page_handles(composition, state, page, ctx, carry_scroll=False):
             live_statics.append(img)
 
 
-def _font_size_for(line, idx, state):
-    _, size = line_font_for(line, idx, state)
+def _font_size_for(line, slot_h, page, slot=""):
+    _, size = line_font_for(line, slot_h, page, slot)
     return size
 
 
@@ -947,9 +940,9 @@ timer_vol = 0
 screensave_xy = (3, 0)
 
 screensave_chars = ("\\", "|", "/", "-", "\\", "|", "/", "-", "\\", "|")
-# screensave_height = font_info.getsize("".join(screensave_chars))[1]
+# screensave_height = font_screensave.getsize("".join(screensave_chars))[1]
 
-screensave_height = font_info.getbbox("".join(screensave_chars))[3]
+screensave_height = font_screensave.getbbox("".join(screensave_chars))[3]
 
 scroll_states = (
     "",
@@ -1183,7 +1176,7 @@ try:
             time.sleep(0.05)
 
         else:
-            # Stopped / off screen (templated pages; clock fallback)
+            # Stopped / off screen (templated pages)
             if (
                 screen_sleep < display.screensave_timeout
                 or display.screensave_timeout == 0
@@ -1228,7 +1221,7 @@ try:
                     draw.text(
                         screensave_xy,
                         screensave_chars[screensave_char_index],
-                        font=font_info,
+                        font=font_screensave,
                         fill="white",
                     )
                     screensave_char_index += 1

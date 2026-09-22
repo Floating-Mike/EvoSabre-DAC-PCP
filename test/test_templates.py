@@ -182,4 +182,56 @@ check("single-centred", helper.layout_slots([50.0], 100), [(25, 50)])
 check("valign", helper.valign_offset("center", 40, 16), 12)
 check("valign-bottom", helper.valign_offset("bottom", 40, 16), 24)
 
+# --- slot-relative font scales: size_px = round(slot_h * scale) ---
+check("parse-scale", helper.parse_scale("0.73", 0.7), 0.73)
+check("parse-scale-bad", helper.parse_scale("nope", 0.7), 0.7)
+check("parse-scale-range", helper.parse_scale("9", 0.7), 0.7)
+check("scale-to-px", helper.scale_to_px(22, 0.73), 16)
+check("scale-to-px-min", helper.scale_to_px(0, 0.7), 8)
+check("legacy-line1", helper.scale_to_px(22, helper.parse_scale("0.73")), 16)
+check("legacy-line2", helper.scale_to_px(20, 0.73), 15)
+check("legacy-line3", helper.scale_to_px(21, 0.7), 15)
+check("legacy-clock", helper.scale_to_px(42, 1.19), 50)
+check("legacy-idle2", helper.scale_to_px(22, 0.64), 14)
+check("resolve-default",
+      helper.resolve_line_font({"size": "", "scale": "", "font": ""},
+                               22, {}, "m.ttf", 0.7), ("m.ttf", 15))
+check("resolve-size-wins",
+      helper.resolve_line_font({"size": "20", "scale": "1.0", "font": ""},
+                               22, {"font_scale": "1.0", "font": "p.ttf"},
+                               "m.ttf", 0.7), ("p.ttf", 20))
+check("resolve-line-scale",
+      helper.resolve_line_font({"size": "", "scale": "0.64", "font": ""},
+                               22, {"font_scale": "0.73", "font": ""},
+                               "m.ttf", 0.7), ("m.ttf", 14))
+check("resolve-page-scale",
+      helper.resolve_line_font({"size": "", "scale": "", "font": ""},
+                               22, {"font_scale": "0.73", "font": "p.ttf"},
+                               "m.ttf", 0.7), ("p.ttf", 16))
+check("resolve-slot-font",
+      helper.resolve_line_font({"size": "", "scale": "", "font": "",
+                                "right_font": "i.ttf"},
+                               22, {}, "m.ttf", 0.7, "right"), ("i.ttf", 15))
+check("page-title-scale",
+      helper.get_page_options(cfg2, "page.title")["font_scale"], "0.73")
+check("page-idle-clock",
+      [(l["scale"], l["fit_max"]) for l in
+       helper.get_page_lines(cfg2, "page.idle")], [("1.19", "50"), ("0.64", "")])
+check("display-scale-default", helper.Display.font_scale, 0.7)
+for _s in cfg2.sections():
+    for _k in ("title_artist_line_1_font_size", "title_artist_line_2_font_size",
+               "info_font_size", "time_large_font_size",
+               "font_metadata", "font_time", "font_info"):
+        check("retired-%s-%s" % (_s, _k), cfg2.has_option(_s, _k), False)
+    for _o in cfg2.options(_s):
+        check("no-size-pct-%s-%s" % (_s, _o), _o.endswith("_size_pct"), False)
+    if _s.startswith(("SSD", "SH")):
+        check("scale-%s" % _s, cfg2.has_option(_s, "font_scale"), True)
+        check("saversize-%s" % _s,
+              cfg2.has_option(_s, "screensave_font_size"), True)
+        for _f in ("font_default", "font_volume", "font_screensave",
+                   "font_connecting", "font_audiophonics", "font_logo"):
+            check("fontface-%s-%s" % (_s, _f),
+                  cfg2.has_option(_s, _f), True)
+
 print("ALL TEMPLATE CHECKS PASSED")
