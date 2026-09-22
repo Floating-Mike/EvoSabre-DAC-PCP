@@ -516,7 +516,8 @@ def build_page_handles(composition, state, page, ctx, carry_scroll=False):
                         )
                         composition.add_image(img)
                         live_statics.append(img)
-                        x += iw + _icon_gap(fonts[slot])
+                        # int(): getlength() is float, luma paste needs ints.
+                        x = int(x + iw + _icon_gap(fonts[slot]))
                     img = ComposableImage(
                         helper.TextImage(device, texts[slot], font=fonts[slot], fill=fill).image,
                         position=(max(0, x), y),
@@ -575,7 +576,8 @@ def build_page_handles(composition, state, page, ctx, carry_scroll=False):
                 )
                 composition.add_image(img)
                 live_statics.append(img)
-                x += iw + gap
+                # int(): getlength() is float, luma paste needs ints.
+                x = int(x + iw + gap)
             img = ComposableImage(
                 helper.TextImage(device, text, font=font, fill=fill).image,
                 position=(max(0, x), y + helper.valign_offset(
