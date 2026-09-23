@@ -3,6 +3,7 @@
 Run: python3 test_templates.py
 """
 import configparser
+import logging
 import os
 import sys
 import types
@@ -227,11 +228,197 @@ for _s in cfg2.sections():
         check("no-size-pct-%s-%s" % (_s, _o), _o.endswith("_size_pct"), False)
     if _s.startswith(("SSD", "SH")):
         check("scale-%s" % _s, cfg2.has_option(_s, "font_scale"), True)
-        check("saversize-%s" % _s,
-              cfg2.has_option(_s, "screensave_font_size"), True)
-        for _f in ("font_default", "font_volume", "font_screensave",
+        check("retired-%s-screensave_font_size" % _s,
+              cfg2.has_option(_s, "screensave_font_size"), False)
+        check("retired-%s-font_screensave" % _s,
+              cfg2.has_option(_s, "font_screensave"), False)
+        for _f in ("font_default", "font_volume",
                    "font_connecting", "font_audiophonics", "font_logo"):
             check("fontface-%s-%s" % (_s, _f),
                   cfg2.has_option(_s, _f), True)
+
+# --- screensaver: absent section = animation at defaults ---
+dflt = helper.get_screensaver_options(cfg2)
+check("saver-default-mode", dflt["mode"], "animation")
+check("saver-default-font", dflt["font"], "")
+check("saver-default-row", dflt["row_h"], 50.0)
+check("saver-default-scale", dflt["scale"], 0.7)
+check("saver-default-size", dflt["size_px"], 0)
+check("saver-default-secs", dflt["seconds"], True)
+check("saver-default-zero", dflt["zero"], False)
+check("saver-default-h12", dflt["h12"], False)
+
+cfg3 = configparser.ConfigParser()
+cfg3.read(os.path.join(os.path.dirname(__file__), "..", "home", "oled4pcp.cfg"))
+cfg3.add_section("screensaver")
+cfg3.set("screensaver", "mode", " Clock ")
+cfg3.set("screensaver", "line_h", "65")
+cfg3.set("screensaver", "font_scale", "1.19")
+cfg3.set("screensaver", "size", "40")
+cfg3.set("screensaver", "clock_seconds", "false")
+cfg3.set("screensaver", "clock_zero", "true")
+cfg3.set("screensaver", "clock_12h", "true")
+parsed = helper.get_screensaver_options(cfg3)
+check("saver-mode-norm", parsed["mode"], "clock")
+check("saver-row", parsed["row_h"], 65.0)
+check("saver-scale", parsed["scale"], 1.19)
+check("saver-size", parsed["size_px"], 40)
+check("saver-secs", parsed["seconds"], False)
+check("saver-zero", parsed["zero"], True)
+check("saver-h12", parsed["h12"], True)
+cfg3.set("screensaver", "mode", "bogus")
+check("saver-bad-mode", helper.get_screensaver_options(cfg3)["mode"], "animation")
+cfg3.set("screensaver", "mode", "clock")
+cfg3.set("screensaver", "line_h", "bogus")
+check("saver-bad-row", helper.get_screensaver_options(cfg3)["row_h"], 50.0)
+
+# --- saver scale ladder: explicit > display ([CONFIG]-backed) > 0.7 ---
+check("saver-scale-default",
+      helper.get_screensaver_options(cfg2)["scale"], 0.7)
+check("saver-scale-display",
+      helper.get_screensaver_options(cfg2, 0.5)["scale"], 0.5)
+check("saver-scale-explicit",
+      helper.get_screensaver_options(cfg3, 0.5)["scale"], 1.19)
+cfg3.set("screensaver", "font_scale", "9")
+check("saver-scale-bad-falls-back",
+      helper.get_screensaver_options(cfg3, 0.5)["scale"], 0.5)
+cfg3.set("screensaver", "font_scale", "1.19")
+
+# --- invalid screensaver settings warn and fall back ---
+warned = []
+class _Cap(logging.Handler):
+    def emit(self, record):
+        warned.append(record.getMessage())
+helper.logger.addHandler(_Cap())
+cfg4 = configparser.ConfigParser()
+cfg4.read(os.path.join(os.path.dirname(__file__), "..", "home", "oled4pcp.cfg"))
+cfg4.add_section("screensaver")
+cfg4.set("screensaver", "clock_secondes", "true")  # typo'd name
+cfg4.set("screensaver", "mode", "bogus")
+cfg4.set("screensaver", "size", "huge")
+cfg4.set("screensaver", "line_h", "tall")
+cfg4.set("screensaver", "font_scale", "9")
+cfg4.set("screensaver", "clock_seconds", "maybe")
+bad = helper.get_screensaver_options(cfg4)
+check("saver-warned", len(warned) >= 6, True)
+check("saver-warn-typo", any("clock_secondes" in m for m in warned), True)
+check("saver-warn-mode", any("bogus" in m for m in warned), True)
+check("saver-bad-fallback",
+      (bad["mode"], bad["size_px"], bad["row_h"], bad["scale"], bad["seconds"]),
+      ("animation", 0, 50.0, 0.7, True))
+del warned[:]
+cfg5 = configparser.ConfigParser()
+cfg5.read(os.path.join(os.path.dirname(__file__), "..", "home", "oled4pcp.cfg"))
+cfg5.add_section("screensaver")
+cfg5.set("screensaver", "mode", "clock")
+cfg5.set("screensaver", "font", "arial.ttf")
+cfg5.set("screensaver", "line_h", "65")
+cfg5.set("screensaver", "font_scale", "1.19")
+cfg5.set("screensaver", "size", "40")
+cfg5.set("screensaver", "clock_seconds", "false")
+cfg5.set("screensaver", "clock_zero", "true")
+cfg5.set("screensaver", "clock_12h", "true")
+helper.get_screensaver_options(cfg5)
+check("saver-no-warn-valid", warned, [])
+
+# --- whole-file validation: typos and bad values warn, shipped cfg is clean ---
+del warned[:]
+helper.validate_config(cfg2)
+check("cfg-shipped-clean", warned, [])
+cfg6 = configparser.ConfigParser()
+cfg6.read(os.path.join(os.path.dirname(__file__), "..", "home", "oled4pcp.cfg"))
+cfg6.set("CONFIG", "screensave_timout", "5")
+cfg6.set("CONFIG", "contrast_day", "999")
+cfg6.set("SSD1322", "scroll_speed", "fast")
+cfg6.set("SSD1322", "serial_interface", "uart")
+cfg6.set("SSD1322", "vol_screen_rect", "(1, 2, x)")
+cfg6.set("SSD1322", "serial_params", "{bad")
+cfg6.set("state.playing", "wait_for_scoll", "true")
+cfg6.set("state.playing", "rotate_secs", "soon")
+cfg6.set("page.title", "line1_hh", "35")
+cfg6.set("page.title", "line1_scale", "9")
+cfg6.set("page.title", "line3_align", "middle")
+cfg6.set("page.title", "line3_scroll", "maybe")
+helper.validate_config(cfg6)
+check("cfg-warned", len(warned) >= 12, True)
+for _needle in ("screensave_timout", "999", "fast", "uart", "(1, 2, x)",
+                "{bad", "wait_for_scoll", "soon", "line1_hh",
+                "line1_scale", "middle", "maybe"):
+    check("cfg-warn-found", any(_needle in m for m in warned), True)
+
+# --- [CONFIG] font_scale is the global default; display section wins ---
+cfg7 = configparser.ConfigParser()
+cfg7.read(os.path.join(os.path.dirname(__file__), "..", "home", "oled4pcp.cfg"))
+check("scale-shipped-default", helper.display_font_scale(cfg7, "SSD1322"), 0.7)
+cfg7.remove_option("SSD1322", "font_scale")
+cfg7.set("CONFIG", "font_scale", "0.5")
+check("scale-config-global", helper.display_font_scale(cfg7, "SSD1322"), 0.5)
+cfg7.set("SSD1322", "font_scale", "0.9")
+check("scale-display-wins", helper.display_font_scale(cfg7, "SSD1322"), 0.9)
+cfg7.set("CONFIG", "font_scale", "9")
+del warned[:]
+helper.validate_config(cfg7)
+check("scale-config-bad-warns", any("font_scale" in m for m in warned), True)
+check("scale-config-bad-fallback",
+      helper.display_font_scale(cfg7, "SSD1322"), 0.9)
+cfg7.set("SSD1322", "font_scale", "huge")
+check("scale-display-bad-fallback",
+      helper.display_font_scale(cfg7, "SSD1322"), 0.7)
+
+# --- display progress_h is known and validated (readme documents it) ---
+cfg7.set("CONFIG", "font_scale", "0.5")
+cfg7.set("SSD1322", "font_scale", "0.7")
+cfg7.set("SSD1322", "progress_h", "5")
+del warned[:]
+helper.validate_config(cfg7)
+check("progress-h-known", warned, [])
+cfg7.set("SSD1322", "progress_h", "big")
+helper.validate_config(cfg7)
+check("progress-h-bad-warns", any("big" in m for m in warned), True)
+
+# --- worst-case box strings bound the travel rect per switches ---
+check("worst-24s", helper.screensaver_worst_string(True, False, False), "28:88:88")
+check("worst-24", helper.screensaver_worst_string(False, False, False), "28:88")
+check("worst-12s", helper.screensaver_worst_string(True, False, True), "8:88:88")
+check("worst-12sz", helper.screensaver_worst_string(True, True, True), "88:88:88")
+check("worst-12", helper.screensaver_worst_string(False, False, True), "8:88")
+check("worst-12z", helper.screensaver_worst_string(False, True, True), "88:88")
+
+# --- clock formatting (zero=true prints the leading zero) ---
+check("clock-24s", helper.format_screensaver_time(8, 5, 9, True, False, False), "8:05:09")
+check("clock-padded", helper.format_screensaver_time(8, 5, 9, True, True, False), "08:05:09")
+check("clock-nosec", helper.format_screensaver_time(8, 5, 9, False, False, False), "8:05")
+check("clock-12mid", helper.format_screensaver_time(0, 5, 9, True, False, True), "12:05:09")
+check("clock-12pm", helper.format_screensaver_time(13, 5, 9, True, False, True), "1:05:09")
+check("clock-12z", helper.format_screensaver_time(13, 5, 9, True, True, True), "01:05:09")
+check("clock-24mid", helper.format_screensaver_time(0, 5, 9, True, True, False), "00:05:09")
+
+# --- base size: absolute wins, else round(H * line_h/100 * scale) ---
+check("base-abs", helper.screensaver_base_size(
+    {"size_px": 40, "scale": 0.7, "row_h": 50.0}, 64), 40)
+check("base-default", helper.screensaver_base_size(
+    {"size_px": 0, "scale": 0.7, "row_h": 50.0}, 64), 22)
+check("base-idle-match", helper.screensaver_base_size(
+    {"size_px": 0, "scale": 1.19, "row_h": 65.0}, 64), 50)
+
+# --- clock ping-pong stepping ---
+check("step-forward", helper.screensaver_step(2, 1, 6), (3, 1))
+check("step-bounce-end", helper.screensaver_step(5, 1, 6), (4, -1))
+check("step-bounce-start", helper.screensaver_step(0, -1, 6), (1, 1))
+check("step-single", helper.screensaver_step(0, 1, 1), (0, 1))
+
+# --- diagonal zigzag: full coverage, 1px steps, reversible ---
+p = helper.screensaver_path(3, 2)
+check("zigzag-cover", sorted(p),
+      [(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1)])
+check("zigzag-start", p[0], (0, 0))
+for name, q in (("zigzag-5x4", helper.screensaver_path(5, 4)),
+                ("zigzag-1x4", helper.screensaver_path(1, 4)),
+                ("zigzag-4x1", helper.screensaver_path(4, 1)),
+                ("zigzag-1x1", helper.screensaver_path(1, 1))):
+    steps = [max(abs(a[0] - b[0]), abs(a[1] - b[1])) for a, b in zip(q, q[1:])]
+    check(name + "-adjacent", all(s == 1 for s in steps), True)
+    check(name + "-unique", len(set(q)), len(q))
+check("zigzag-5x4-count", len(helper.screensaver_path(5, 4)), 20)
 
 print("ALL TEMPLATE CHECKS PASSED")

@@ -97,7 +97,7 @@ Per-line keys:
 | `lineN` / `lineN_left`, `lineN_center`, `lineN_right` | item templates | (a row needs at least one) |
 | `lineN_h` | row height, % of panel height (see below) | equal share of the remainder (below) |
 | `lineN_x` | absolute x in px — wins over `lineN_align` | unset |
-| `lineN_scale` | glyph size as a ratio of the row height (`size_px = round(row_h × scale)`) | page/display `font_scale` |
+| `lineN_scale` | glyph size as a ratio of the row height (`size_px = round(row_h × scale)`) | page/display/`[CONFIG]` `font_scale` (below) |
 | `lineN_size` | glyph size in absolute px — escape hatch, wins over all scales | unset |
 | `lineN_fit_max` | shrink-to-fit from this px until the text fits (big clocks) | unset |
 | `lineN_scroll` | `true`/`false` — scrolling vs static (single-item lines) | `true` |
@@ -106,11 +106,11 @@ Per-line keys:
 | `lineN_dy` | px nudge added to the computed y | `0` |
 | `lineN_font`, `lineN_<slot>_font` | font file override | page `font`, else display `font_default` |
 | `font` (page) | typeface for the page | display `font_default` |
-| `font_scale` (page, or display section, default `0.7`) | fallback scale for rows without `lineN_scale`/`lineN_size` | `0.7` |
+| `font_scale` (page, display section, or `[CONFIG]` — most specific wins, default `0.7`) | fallback scale for rows without `lineN_scale`/`lineN_size` | `0.7` |
 | `progress_position` (page) | bar after line N (`0` = top strip, `≥ lines` = bottom strip); empty = no bar | unset |
 | `progress_h` (page, or `progress_h` in the display section, default `3`) | bar thickness in px | `3` |
 
-Line 1 renders white, other lines render dimmed — the historical colour scheme. Sizes follow the row: `size_px = round(row_height_px × scale)`, so the same page looks the same on any panel height (a clock that must fit a narrow panel pairs a generous scale with `lineN_fit_max`, which shrinks it until it fits the width). Clock/elapsed ticks refresh static text in place without resetting scrolling or page rotation; only a real track/state change rebuilds scrollers from the start. Avoid fast-changing placeholders (`{elapsed_str}`, `{sys.time}`) in *scrolling* lines anyway: a changed scroll text still rebuilds that line from the beginning.
+Line 1 renders white, other lines render dimmed — the historical colour scheme. Wherever a setting can live in more than one section, the most specific section wins: line item, then page (the `[screensaver]` section counts as a page here), then display section, then `[CONFIG]`, then the builtin default. Sizes follow the row: `size_px = round(row_height_px × scale)`, so the same page looks the same on any panel height (a clock that must fit a narrow panel pairs a generous scale with `lineN_fit_max`, which shrinks it until it fits the width). Clock/elapsed ticks refresh static text in place without resetting scrolling or page rotation; only a real track/state change rebuilds scrollers from the start. Avoid fast-changing placeholders (`{elapsed_str}`, `{sys.time}`) in *scrolling* lines anyway: a changed scroll text still rebuilds that line from the beginning.
 
 ### Row heights — one system
 
@@ -120,13 +120,32 @@ There is exactly one layout mechanism. Slots stack top-down; each slot is `h% ×
 - Leftover space (explicit heights summing under 100) becomes **equal gaps between rows**; a single row is centred instead. Totals over 100 overlap rows equally (handy for fonts with generous leading). One global rule on purpose: per-row tweaks belong in `lineN_dy`.
 - Inside its slot the glyph is anchored by `lineN_valign`; static x comes from `lineN_align` (default `left`) or `lineN_x`.
 
-The shipped pages set every `h` explicitly (35/32/33 playing, 65/35 idle on 64px panels), which reproduces the historical rows. The progress bar is an overlay strip — it never reserves space, so leave room for it in the layout. Retired in favour of this system: absolute `lineN_y`, the old pixel-position keys for text rows, the fixed icon positions (`time_ip_logo_xy`, `time_vol_icon_xy`, `title_line3_volume_icon_xy` — icons are automatic now, see above), state-level `footer`/`footer_right`/`footer_align`/`show_progress`, `progress_bottom`, the panel-level template fallbacks (`title_artist_line_1_font_size`, `title_artist_line_2_font_size`, `info_font_size`, `time_large_font_size`), the clock face (`font_time`) and per-line `lineN_size_pct` — sizes now scale with the row (above); the info face is now `font_screensave`.
+The shipped pages set every `h` explicitly (35/32/33 playing, 65/35 idle on 64px panels), which reproduces the historical rows. The progress bar is an overlay strip — it never reserves space, so leave room for it in the layout. Retired in favour of this system: absolute `lineN_y`, the old pixel-position keys for text rows, the fixed icon positions (`time_ip_logo_xy`, `time_vol_icon_xy`, `title_line3_volume_icon_xy` — icons are automatic now, see above), state-level `footer`/`footer_right`/`footer_align`/`show_progress`, `progress_bottom`, the panel-level template fallbacks (`title_artist_line_1_font_size`, `title_artist_line_2_font_size`, `info_font_size`, `time_large_font_size`), the clock face (`font_time`), the screensaver face (`font_screensave`/`screensave_font_size` — the `[screensaver]` face below defaults to display `font_default`) and per-line `lineN_size_pct` — sizes now scale with the row (above).
 
 Known approximations vs the old screens (all tunable above): the SSD1306 progress bar moves from mid-screen to the bottom strip; the idle clock/IP/volume sit in rows instead of free 2D positions (volume shares line 2 with the IP, left/right); whitespace in footers collapses to single spaces.
 
 ### Checking your config
 
-`test/test_templates.py` (`python3 test/test_templates.py`, stdlib only) covers the template syntax, placeholders, state fallback, the height-distribution rule and progress geometry against the shipped config.
+`test/test_templates.py` (`python3 test/test_templates.py`, stdlib only) covers the template syntax, placeholders, state fallback, the height-distribution rule and progress geometry against the shipped config. At startup the script also logs a warning for any unknown option or invalid value anywhere in the cfg (a mistyped name or out-of-range number), then falls back to defaults — so a typo is never silently ignored.
+
+### Screensaver
+
+After `screensave_timeout` idle ticks (stopped/off only; playing never screensaves, volume wakes), an overlay configured by `[screensaver]` takes over at `contrast_screensave`. No pages here — just a mode:
+
+```ini
+[screensaver]
+mode = clock        # blank | animation | clock (animation: same face/size)
+font =              # empty = display font_default
+line_h = 50         # reference row height, % of panel height (as lineN_h)
+font_scale = 0.7    # glyph ratio within the row (as lineN_scale);
+                # unset = display font_scale, else [CONFIG], else 0.7
+size =              # absolute px escape hatch, wins over both
+clock_seconds = true
+clock_zero = false  # true = print leading zero on hour (08:05 not 8:05)
+clock_12h = false   # false = 24h, no AM/PM
+```
+
+No `[screensaver]` section means `animation` at the defaults above. `blank` is fully black. Unknown options and invalid values log a warning and fall back to defaults. Each branch owns its sleep cycle — normal pages tick at 10 Hz, blank/animation at 1 Hz, the clock at 5 Hz with seconds and 0.5 Hz without (redrawing only when the text or position changes, so second boundaries are never skipped). Sizing mirrors page lines — `size_px = round(panel height × line_h/100 × font_scale)`, shrunk until the worst-case string fits — so values carry straight over from info pages: the idle clock's `line1_h = 65` + `line1_scale = 1.19` become `line_h = 65` + `font_scale = 1.19` here. The clock box is sized from the worst case for the switches (`28:88:88`, down to `8:88`) so it never clips, and walks a diagonal zigzag over every position that keeps it on screen — 1px every 60s wall clock, ping-pong direction, random start per entry.
 
 ## Installing OLED Control for PCP
 

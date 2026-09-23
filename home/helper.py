@@ -1,5 +1,6 @@
 import telnetlib
 import configparser
+import json
 import socket
 import netifaces
 import sys
@@ -798,7 +799,8 @@ def scale_to_px(slot_h, scale, min_px=MIN_FONT_PX):
 
 def resolve_line_font(line, slot_h, page, default_font, default_scale=DEFAULT_FONT_SCALE, slot=""):
     """(font_file, px), pure. Size: line size > line scale > page scale >
-    default scale. File: line[/slot] > page > default."""
+    default scale (display, else [CONFIG]). File: line[/slot] > page >
+    default. Most specific section wins throughout."""
     line = line or {}
     page = page or {}
     font_file = (line.get(slot + "_font") or "") if slot else ""
@@ -818,6 +820,325 @@ def resolve_line_font(line, slot_h, page, default_font, default_scale=DEFAULT_FO
         default = DEFAULT_FONT_SCALE
     scale = parse_scale(raw, default) if raw != "" else default
     return font_file, scale_to_px(slot_h, scale)
+
+
+# ---------------------------------------------------------------------------
+# Screensaver: [screensaver] idle overlay shown after screensave_timeout when
+# stopped/off. mode blank = black, animation = spinner, clock = moving time
+# readout; absent section = animation at defaults. Sizes mirror page lines:
+# size_px = round(panel_h * line_h/100 * font_scale), absolute size wins.
+# The worst-case clock string is shrunk until it fits. Movement is a diagonal
+# zigzag over every top-left point that keeps the worst-case box on screen,
+# ping-ponged; a 1-wide/tall rect degenerates to a straight line.
+# ---------------------------------------------------------------------------
+
+SCREENSAVER_MODES = ("blank", "animation", "clock")
+SCREENSAVER_MOVE_SECS = 60
+
+
+def screensaver_step(idx, direction, length):
+    """One ping-pong step along the travel path. Returns (idx, direction)."""
+    if length <= 1:
+        return idx, direction
+    nxt = idx + direction
+    if nxt >= length or nxt < 0:
+        direction = -direction
+        nxt = idx + direction
+    return nxt, direction
+
+
+_SAVER_KEYS = ("mode", "font", "line_h", "font_scale", "size",
+               "clock_seconds", "clock_zero", "clock_12h")
+_BOOL_WORDS = {"1": True, "true": True, "yes": True, "y": True, "on": True,
+               "0": False, "false": False, "no": False, "n": False,
+               "off": False}
+
+
+def _saver_bool(config, key, default):
+    """parse_bool that warns on garbage instead of silently coercing to False."""
+    if not config.has_option("screensaver", key):
+        return default
+    raw = config["screensaver"][key]
+    v = _BOOL_WORDS.get(str(raw).strip().lower())
+    if v is None:
+        logger.warning("screensaver: ignoring invalid %s=%r", key, raw)
+        return default
+    return v
+
+
+def get_screensaver_options(config, default_scale=DEFAULT_FONT_SCALE):
+    """Parsed [screensaver] opts. Absent section = animation at defaults.
+    Unknown options and invalid values log a warning and fall back. The
+    section counts as page-level: an explicit font_scale wins, otherwise the
+    display scale (already [CONFIG]-backed) applies -- most specific wins."""
+    try:
+        fallback = float(default_scale)
+    except Exception:
+        fallback = DEFAULT_FONT_SCALE
+    o = {"mode": "animation", "font": "", "line_h": "50", "font_scale": "",
+         "size": "", "seconds": True, "zero": False, "h12": False,
+         "size_px": 0, "row_h": 50.0, "scale": fallback}
+    if not config.has_section("screensaver"):
+        return o
+    for k in config.options("screensaver"):
+        if k not in _SAVER_KEYS:
+            logger.warning("screensaver: ignoring unknown option %r", k)
+        else:
+            o[k] = config["screensaver"][k]
+    o["mode"] = str(o["mode"]).strip().lower() or "animation"
+    if o["mode"] not in SCREENSAVER_MODES:
+        logger.warning("screensaver: ignoring invalid mode=%r", o["mode"])
+        o["mode"] = "animation"
+    raw_size = str(o["size"]).strip()
+    try:
+        o["size_px"] = int(raw_size) if raw_size else 0
+    except Exception:
+        logger.warning("screensaver: ignoring invalid size=%r", o["size"])
+        o["size_px"] = 0
+    raw_h = str(o["line_h"]).strip()
+    try:
+        o["row_h"] = float(raw_h)
+        if o["row_h"] <= 0:
+            raise ValueError
+    except Exception:
+        if raw_h:
+            logger.warning("screensaver: ignoring invalid line_h=%r", o["line_h"])
+        o["row_h"] = 50.0
+    raw_scale = str(o["font_scale"]).strip()
+    if not config.has_option("screensaver", "font_scale"):
+        o["scale"] = fallback  # unset: display ([CONFIG]-backed) scale wins
+        raw_scale = ""
+    else:
+        o["scale"] = parse_scale(raw_scale, fallback)
+    try:
+        scale_ok = MIN_SCALE <= float(raw_scale) <= MAX_SCALE
+    except Exception:
+        scale_ok = False
+    if raw_scale and not scale_ok:
+        logger.warning("screensaver: ignoring invalid font_scale=%r",
+                       o["font_scale"])
+        o["scale"] = fallback
+    o["seconds"] = _saver_bool(config, "clock_seconds", True)
+    o["zero"] = _saver_bool(config, "clock_zero", False)
+    o["h12"] = _saver_bool(config, "clock_12h", False)
+    return o
+
+
+def screensaver_worst_string(seconds=True, zero=False, h12=False):
+    """Widest clock string for this mode: bounds the travel rect so the box
+    never wobbles as the time changes. 8 is the widest digit; 24h hours are
+    always 2 chars, 12h without clock_zero can be 1."""
+    if h12:
+        hour = "88" if zero else "8"
+    else:
+        hour = "28"
+    return hour + ":88:88" if seconds else hour + ":88"
+
+
+def format_screensaver_time(hour, minute, second, seconds=True, zero=False,
+                             h12=False):
+    """'H:MM[:SS]', pure. zero=True prints the hour's leading 0 (clock_zero);
+    h12 folds 0/12 to 12. No AM/PM (no room on small panels)."""
+    try:
+        h, m, s = int(hour), int(minute), int(second)
+    except Exception:
+        return ""
+    if h12:
+        h = h % 12 or 12
+    hs = "%02d" % h if zero else str(h)
+    out = "%s:%02d" % (hs, m)
+    if seconds:
+        out += ":%02d" % s
+    return out
+
+
+def screensaver_base_size(opts, height):
+    """Desired saver px before shrink-to-fit: absolute size wins, else
+    round(panel_h * line_h/100 * font_scale) -- lineN_h/lineN_scale logic on
+    a full-screen slot, so values carry over from info pages (e.g. the idle
+    clock's line1_h=65 + line1_scale=1.19)."""
+    if opts.get("size_px"):
+        return max(MIN_FONT_PX, int(opts["size_px"]))
+    try:
+        row_h = float(height) * float(opts.get("row_h", 50.0)) / 100.0
+    except Exception:
+        row_h = float(height) * 0.5
+    return scale_to_px(row_h, opts.get("scale", DEFAULT_FONT_SCALE))
+
+
+def screensaver_path(nx, ny):
+    """Diagonal zigzag over an nx*ny grid: anti-diagonals (x+y=const),
+    alternating direction so every step is 1px (diagonal along the run,
+    one orthogonal jog between runs). Visits every cell exactly once;
+    caller ping-pongs the list. ponytail: zigzag, not Hilbert -- 10 lines,
+    needs no square pow2 grid."""
+    nx, ny = max(1, int(nx)), max(1, int(ny))
+    pts = []
+    for s in range(nx + ny - 1):
+        xs = range(max(0, s - ny + 1), min(nx - 1, s) + 1)
+        if s % 2:
+            xs = reversed(list(xs))
+        for x in xs:
+            pts.append((x, s - x))
+    return pts
+
+
+# ---------------------------------------------------------------------------
+# Whole-file config validation: one startup pass warning on option names no
+# reader looks at (typos) and on present-but-invalid values. Readers keep
+# their existing defaults otherwise; missing keys stay silent (most have
+# defaults). The [screensaver] section is owned by get_screensaver_options.
+# ---------------------------------------------------------------------------
+
+_CONFIG_KEYS = {"oled_section", "latitude", "longitude", "contrast_day",
+                "contrast_night", "contrast_screensave", "banner_text",
+                "logo_file_name", "screensave_timeout",
+                "stopped_polling_interval", "playing_polling_interval",
+                "port", "http_port", "font_scale"}
+_STATE_KEYS = {"pages", "rotate_secs", "wait_for_scroll", "alias"}
+_PAGE_KEYS = {"font", "font_scale", "progress_position", "progress_h"}
+_DISPLAY_KEYS = {"type", "serial_interface", "serial_params", "device_params",
+                 "vol_screen_icon_xy", "vol_screen_value_y", "vol_screen_rect",
+                 "scroll_speed", "banner_logo_font_size",
+                 "connecting_font_size", "vol_large_font_size",
+                 "logo_font_size", "logo_large_font_size", "font_scale",
+                 "font_default", "font_volume", "font_connecting",
+                 "font_audiophonics", "font_logo", "progress_h"}
+_LINE_KEY_RE = _re.compile(r"^line\d+(_(left|center|right|h|x|size|scale|fit_max|scroll|align|valign|dy|font|center_font|right_font))?$")
+_LINE_SUFFIX_RE = _re.compile(r"^line\d+_([a-z_]+)$")
+
+
+def _warn_num(config, section, key, kind=int, lo=None, hi=None):
+    if not config.has_option(section, key):
+        return None
+    raw = config[section][key]
+    try:
+        v = kind(str(raw).strip())
+    except Exception:
+        v = None
+    if v is None or (lo is not None and v < lo) or (hi is not None and v > hi):
+        logger.warning("%s: ignoring invalid %s=%r", section, key, raw)
+        return None
+    return v
+
+
+def _warn_bool(config, section, key):
+    if not config.has_option(section, key):
+        return None
+    raw = config[section][key]
+    v = _BOOL_WORDS.get(str(raw).strip().lower())
+    if v is None:
+        logger.warning("%s: ignoring invalid %s=%r", section, key, raw)
+    return v
+
+
+def _warn_enum(config, section, key, allowed):
+    if not config.has_option(section, key):
+        return None
+    raw = str(config[section][key]).strip().lower()
+    if raw not in allowed:
+        logger.warning("%s: ignoring invalid %s=%r", section, key,
+                       config[section][key])
+        return None
+    return raw
+
+
+def validate_config(config):
+    """Warn on unknown options and invalid values file-wide. Called once at
+    startup; every reader keeps its existing fallback otherwise."""
+    for section in config.sections():
+        slow = section.lower()
+        if slow == "screensaver":
+            continue  # get_screensaver_options() warns itself
+        if slow == "config":
+            known = _CONFIG_KEYS
+        elif slow.startswith("state."):
+            known = _STATE_KEYS
+        elif slow.startswith("page."):
+            known = None
+        else:
+            known = _DISPLAY_KEYS
+        for key in config.options(section):
+            if known is not None:
+                ok = key in known
+            else:
+                ok = key in _PAGE_KEYS or _LINE_KEY_RE.match(key)
+            if not ok:
+                logger.warning("%s: ignoring unknown option %r", section, key)
+        if slow == "config":
+            for key, lo, hi in (("contrast_day", 0, 255),
+                                ("contrast_night", 0, 255),
+                                ("contrast_screensave", 0, 255),
+                                ("screensave_timeout", 0, None),
+                                ("stopped_polling_interval", 0, None),
+                                ("playing_polling_interval", 0, None),
+                                ("port", 1, 65535), ("http_port", 1, 65535)):
+                _warn_num(config, section, key, int, lo, hi)
+            _warn_num(config, section, "latitude", float)
+            _warn_num(config, section, "longitude", float)
+            _warn_num(config, section, "font_scale", float,
+                       MIN_SCALE, MAX_SCALE)
+        elif slow.startswith("state."):
+            _warn_num(config, section, "rotate_secs", float, 0, None)
+            _warn_bool(config, section, "wait_for_scroll")
+        elif slow.startswith("page."):
+            _warn_num(config, section, "progress_position", int)
+            _warn_num(config, section, "progress_h", int, 1, None)
+            _warn_num(config, section, "font_scale", float,
+                       MIN_SCALE, MAX_SCALE)
+            for key in config.options(section):
+                m = _LINE_SUFFIX_RE.match(key)
+                if not m:
+                    continue
+                suffix = m.group(1)
+                if suffix in ("x", "size", "fit_max", "dy"):
+                    _warn_num(config, section, key, int)
+                elif suffix == "h":
+                    _warn_num(config, section, key, float)
+                elif suffix == "scale":
+                    _warn_num(config, section, key, float,
+                               MIN_SCALE, MAX_SCALE)
+                elif suffix == "scroll":
+                    _warn_bool(config, section, key)
+                elif suffix == "align":
+                    _warn_enum(config, section, key,
+                               {"left", "center", "right"})
+                elif suffix == "valign":
+                    _warn_enum(config, section, key,
+                               {"top", "center", "bottom"})
+        else:
+            for key in ("banner_logo_font_size", "connecting_font_size",
+                        "vol_large_font_size", "logo_font_size",
+                        "logo_large_font_size"):
+                _warn_num(config, section, key, int, 1, None)
+            _warn_num(config, section, "vol_screen_value_y", int)
+            _warn_num(config, section, "scroll_speed", int)
+            _warn_num(config, section, "font_scale", float,
+                       MIN_SCALE, MAX_SCALE)
+            _warn_num(config, section, "progress_h", int, 1, None)
+            _warn_enum(config, section, "serial_interface", {"spi", "i2c"})
+            for key in ("vol_screen_icon_xy", "vol_screen_rect"):
+                if config.has_option(section, key):
+                    try:
+                        parse_int_tuple(config[section][key])
+                    except Exception:
+                        logger.warning("%s: ignoring invalid %s=%r", section,
+                                       key, config[section][key])
+            for key in ("serial_params", "device_params"):
+                if config.has_option(section, key):
+                    try:
+                        json.loads(config[section][key])
+                    except Exception:
+                        logger.warning("%s: ignoring invalid %s=%r", section,
+                                       key, config[section][key])
+
+
+def display_font_scale(config, oled):
+    """Global glyph-size fallback: display section wins, [CONFIG] font_scale
+    next, 0.7 builtin default. validate_config() warns on bad values."""
+    return parse_scale(config[oled].get("font_scale",
+                                        config["CONFIG"].get("font_scale",
+                                                             "0.7")))
 
 
 class Display:
@@ -840,12 +1161,10 @@ class Display:
     logo_font_size = 0
     logo_large_font_size = 0
     font_scale = 0.7
-    screensave_font_size = 15
     stopped_polling_interval = 0
     playing_polling_interval = 0
     font_default = ""
     font_volume = ""
-    font_screensave = ""
     font_connecting = ""
     font_audiophonics = ""
     font_logo = ""

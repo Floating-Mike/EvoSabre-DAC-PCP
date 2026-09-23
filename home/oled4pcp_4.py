@@ -37,6 +37,7 @@ import sys
 import json
 import logging
 import os
+import random
 import time
 import urllib.parse
 from datetime import datetime, timezone
@@ -97,6 +98,9 @@ logger.debug("debug 2")
 # Load config values
 config = helper.read_config()
 
+# Typos and bad values anywhere in the cfg warn here, then fall back.
+helper.validate_config(config)
+
 # Find the section headings
 sections = config.sections()
 
@@ -135,13 +139,11 @@ display.connecting_font_size = int(config[oled]["connecting_font_size"])
 display.vol_large_font_size = int(config[oled]["vol_large_font_size"])
 display.logo_font_size = int(config[oled]["logo_font_size"])
 display.logo_large_font_size = int(config[oled]["logo_large_font_size"])
-display.font_scale = helper.parse_scale(config[oled].get("font_scale", "0.7"))
-display.screensave_font_size = int(config[oled].get("screensave_font_size", "15"))
+display.font_scale = helper.display_font_scale(config, oled)
 display.playing_polling_interval = int(config["CONFIG"]["playing_polling_interval"])
 display.stopped_polling_interval = int(config["CONFIG"]["stopped_polling_interval"])
 display.font_default = config[oled]["font_default"]
 display.font_volume = config[oled]["font_volume"]
-display.font_screensave = config[oled]["font_screensave"]
 display.font_connecting = config[oled]["font_connecting"]
 display.font_audiophonics = config[oled]["font_audiophonics"]
 display.font_logo = config[oled]["font_logo"]
@@ -222,9 +224,6 @@ except Exception:
 
 try:
     font_vol_large = helper.make_font(display.font_volume, display.vol_large_font_size)
-    font_screensave = helper.make_font(
-        display.font_screensave, display.screensave_font_size
-    )
     font_connecting = helper.make_font(
         display.font_connecting, display.connecting_font_size
     )
@@ -238,6 +237,22 @@ except Exception:
     # Startup runs headless from a PCP user-command slot: stderr is lost, so
     # report here or the log just ends mid-startup with no explanation.
     logger.critical("Font loading failed (missing fonts dir?)", exc_info=True)
+    exit(1)
+
+# Screensaver overlay ([screensaver], absent = animation at defaults). Both
+# animation and clock derive face and size from it: size_px mirrors page
+# lines (round(H * line_h/100 * font_scale), absolute size wins), the clock's
+# worst-case string is shrunk at entry until it fits; bounds/zigzag are built
+# there with draw.textbbox so ink matches measurement exactly.
+screensaver_opts = helper.get_screensaver_options(config, display.font_scale)
+logger.info("Screensaver mode: %s", screensaver_opts["mode"])
+try:
+    font_saver = helper.make_font(
+        screensaver_opts["font"] or display.font_default,
+        helper.screensaver_base_size(screensaver_opts, display.height),
+    )
+except Exception:
+    logger.critical("Screensaver font loading failed", exc_info=True)
     exit(1)
 
 # ---------------------------------------------------------------------------
@@ -940,9 +955,17 @@ timer_vol = 0
 screensave_xy = (3, 0)
 
 screensave_chars = ("\\", "|", "/", "-", "\\", "|", "/", "-", "\\", "|")
-# screensave_height = font_screensave.getsize("".join(screensave_chars))[1]
 
-screensave_height = font_screensave.getbbox("".join(screensave_chars))[3]
+screensave_height = font_saver.getbbox("".join(screensave_chars))[3]
+
+# Clock overlay state (built at screensaver entry, stepped on wall clock).
+clock_path = [(0, 0)]
+clock_bw = 0
+clock_bh = 0
+clock_idx = 0
+clock_dir = 1
+clock_move_at = 0.0
+clock_last_txt = ""
 
 scroll_states = (
     "",
@@ -1185,8 +1208,83 @@ try:
                     composition.refresh()
                     draw_progress(draw, pages[page_index])
                 screen_sleep = screen_sleep + 1
+                time.sleep(0.1)
+            elif screensaver_opts["mode"] == "blank":
+                # Fully black at screensaver contrast.
+                with canvas(device) as draw:
+                    if screen_sleep == display.screensave_timeout:
+                        device.contrast(contrast_screensave)
+                        screen_sleep = display.screensave_timeout + 1
+                time.sleep(1)
+            elif screensaver_opts["mode"] == "clock":
+                # Moving clock: worst-case box stays on screen, centred
+                # readout, 1px diagonal zigzag step every 60s wall clock.
+                # Redraws only when the text or position changes, at 5Hz
+                # with seconds and 0.5Hz without.
+                entering = screen_sleep == display.screensave_timeout
+                now = time.localtime()
+                txt = helper.format_screensaver_time(
+                    now.tm_hour, now.tm_min, now.tm_sec,
+                    screensaver_opts["seconds"],
+                    screensaver_opts["zero"],
+                    screensaver_opts["h12"],
+                )
+                moved = False
+                if not entering:
+                    while time.monotonic() >= clock_move_at:
+                        clock_idx, clock_dir = helper.screensaver_step(
+                            clock_idx, clock_dir, len(clock_path))
+                        clock_move_at += helper.SCREENSAVER_MOVE_SECS
+                        moved = True
+                if entering or moved or txt != clock_last_txt:
+                    with canvas(device) as draw:
+                        if entering:
+                            device.contrast(contrast_screensave)
+                            worst = helper.screensaver_worst_string(
+                                screensaver_opts["seconds"],
+                                screensaver_opts["zero"],
+                                screensaver_opts["h12"],
+                            )
+                            size = helper.screensaver_base_size(
+                                screensaver_opts, display.height
+                            )
+                            while True:
+                                font_saver = helper.make_font(
+                                    screensaver_opts["font"]
+                                    or display.font_default,
+                                    size,
+                                )
+                                bb = draw.textbbox((0, 0), worst, font=font_saver)
+                                clock_bw, clock_bh = bb[2] - bb[0], bb[3] - bb[1]
+                                if (clock_bw <= display.width
+                                        and clock_bh <= display.height) \
+                                        or size <= helper.MIN_FONT_PX:
+                                    break
+                                size -= 1
+                            clock_path = helper.screensaver_path(
+                                display.width - clock_bw + 1,
+                                display.height - clock_bh + 1,
+                            )
+                            clock_idx = random.randrange(len(clock_path))
+                            clock_dir = random.choice((-1, 1))
+                            clock_move_at = time.monotonic() \
+                                + helper.SCREENSAVER_MOVE_SECS
+                            screen_sleep = display.screensave_timeout + 1
+                        cb = draw.textbbox((0, 0), txt, font=font_saver)
+                        cw, ch = cb[2] - cb[0], cb[3] - cb[1]
+                        px, py = clock_path[clock_idx]
+                        draw.text(
+                            (px + (clock_bw - cw) // 2 - cb[0],
+                             py + (clock_bh - ch) // 2 - cb[1]),
+                            txt,
+                            font=font_saver,
+                            fill="white",
+                        )
+                    clock_last_txt = txt
+                    # 5Hz with seconds (catch every boundary), 0.5Hz without.
+                    time.sleep(0.2 if screensaver_opts["seconds"] else 2.0)
             else:
-                # Show the screensaver
+                # Spinner animation, same face/size as the clock.
                 with canvas(device) as draw:
                     if screen_sleep == display.screensave_timeout:
                         # Dim the display
@@ -1221,14 +1319,13 @@ try:
                     draw.text(
                         screensave_xy,
                         screensave_chars[screensave_char_index],
-                        font=font_screensave,
+                        font=font_saver,
                         fill="white",
                     )
                     screensave_char_index += 1
                     if screensave_char_index >= 8:
                         screensave_char_index = 0
                 time.sleep(1)
-            time.sleep(0.1)
 
 except Exception as e:
     import traceback
