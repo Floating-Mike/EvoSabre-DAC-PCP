@@ -101,13 +101,13 @@ config = helper.read_config()
 # Typos and bad values anywhere in the cfg warn here, then fall back.
 helper.validate_config(config)
 
-# Find the section headings
-sections = config.sections()
+# Section titles are case-insensitive: resolve the actual header once here.
+csec = helper.real_section(config, "CONFIG")
 
 oled = helper.process_params("OLED").upper()
 
 if len(helper.process_params("OLED")) == 0:
-    oled = config["CONFIG"]["oled_section"].upper()
+    oled = config[csec]["oled_section"].upper()
 
 # Has the OLED device been specified
 if oled == 0:
@@ -118,8 +118,9 @@ if oled == 0:
 
 display = helper.Display()
 
-# Does the ini contain settings for the specified OLED
-if oled not in sections:
+# Does the ini contain settings for the specified OLED (any header case)
+oled = helper.real_section(config, oled)
+if not config.has_section(oled):
     logger.critical("OLED device not defined in oled4pcp.cfg")
     exit()
 
@@ -131,22 +132,22 @@ display.vol_screen_rect = helper.parse_int_tuple(config[oled]["vol_screen_rect"]
 display.scroll_speed = int(config[oled]["scroll_speed"])
 display.serial_params = config[oled]["serial_params"]
 display.device_params = config[oled]["device_params"]
-display.screensave_timeout = int(config["CONFIG"]["screensave_timeout"])
+display.screensave_timeout = int(config[csec]["screensave_timeout"])
 display.banner_logo_font_size = int(config[oled]["banner_logo_font_size"])
-display.banner_text = config["CONFIG"]["banner_text"]
-display.logo_file_name = config["CONFIG"]["logo_file_name"]
+display.banner_text = config[csec]["banner_text"]
+display.logo_file_name = config[csec]["logo_file_name"]
 display.connecting_font_size = int(config[oled]["connecting_font_size"])
 display.vol_large_font_size = int(config[oled]["vol_large_font_size"])
 display.logo_font_size = int(config[oled]["logo_font_size"])
 display.logo_large_font_size = int(config[oled]["logo_large_font_size"])
 display.font_scale = helper.display_font_scale(config, oled)
-display.playing_polling_interval = int(config["CONFIG"]["playing_polling_interval"])
-display.stopped_polling_interval = int(config["CONFIG"]["stopped_polling_interval"])
-display.font_default = config[oled]["font_default"]
-display.font_volume = config[oled]["font_volume"]
-display.font_connecting = config[oled]["font_connecting"]
-display.font_audiophonics = config[oled]["font_audiophonics"]
-display.font_logo = config[oled]["font_logo"]
+display.playing_polling_interval = int(config[csec]["playing_polling_interval"])
+display.stopped_polling_interval = int(config[csec]["stopped_polling_interval"])
+display.font_default = config[oled].get("font_default", "arial.ttf")
+display.font_volume = config[oled].get("font_volume", "arial.ttf")
+display.font_connecting = config[oled].get("font_connecting", "arial.ttf")
+display.font_audiophonics = config[oled].get("font_audiophonics", "arial.ttf")
+display.font_logo = config[oled].get("font_logo", "fontawesome-webfont.ttf")
 
 song_data = helper.SongData()
 
@@ -187,12 +188,12 @@ if location != "":
     lng = float(location.split(",")[1])
 
 elif (
-    float(config["CONFIG"]["longitude"]) != 0
-    and float(config["CONFIG"]["longitude"]) != 0
+    float(config[csec]["longitude"]) != 0
+    and float(config[csec]["longitude"]) != 0
 ):
     logger.info("Location set from config")
-    lat = float(config["CONFIG"]["latitude"])
-    lng = float(config["CONFIG"]["longitude"])
+    lat = float(config[csec]["latitude"])
+    lng = float(config[csec]["longitude"])
 
 else:
     lat, lng = helper.get_lat_lng()
@@ -207,14 +208,14 @@ else:
 
 daynight_store = daynight
 
-contrast_day = int(config["CONFIG"]["contrast_day"])
-contrast_night = int(config["CONFIG"]["contrast_night"])
+contrast_day = int(config[csec]["contrast_day"])
+contrast_night = int(config[csec]["contrast_night"])
 
 # Set the contrasts
 helper.set_contrast(daynight, contrast_day, contrast_night, device)
 
 try:
-    contrast_screensave = int(config["CONFIG"]["contrast_screensave"])
+    contrast_screensave = int(config[csec]["contrast_screensave"])
     if contrast_screensave < 0 or contrast_screensave > 255:
         logger.warn("ScreenSave CONTRAST must be between 0 & 255")
         contrast_screensave = 255
@@ -260,12 +261,6 @@ except Exception:
 # (off / stopped / playing). Sizes are slot-relative (scale x row height),
 # so a .cfg without explicit sizes renders the same on any panel height.
 # ---------------------------------------------------------------------------
-
-def _dopt(section, key, default=""):
-    if config.has_section(section) and config.has_option(section, key):
-        return config[section][key]
-    return default
-
 
 def _font_for_size(font_file, size):
     key = (font_file, int(size))
@@ -315,7 +310,7 @@ def state_pages(state):
     names = [p.strip() for p in opts["pages"].split(",") if p.strip()]
     pages = []
     for name in names:
-        if name == "page.blank":
+        if name.lower() == "page.blank":
             popts = helper.get_page_options(config, name)
             pages.append({"section": name, "lines": [],
                           "progress_position": popts["progress_position"],
@@ -495,7 +490,7 @@ def build_page_handles(composition, state, page, ctx, carry_scroll=False):
 
         def _item_font(slot):
             if glyphs[slot]:
-                return _font_for_size(display.font_logo, _font_size_for(line, slot_h, page))
+                return _font_for_size(display.font_logo, line_font_for(line, slot_h, page)[1])
             if slot == "left":
                 return font
             f, _ = line_font_for(line, slot_h, page, slot)
@@ -602,11 +597,6 @@ def build_page_handles(composition, state, page, ctx, carry_scroll=False):
             live_statics.append(img)
 
 
-def _font_size_for(line, slot_h, page, slot=""):
-    _, size = line_font_for(line, slot_h, page, slot)
-    return size
-
-
 def _wide_text_image(combined, parts, fill):
     """One wide scrolling image from per-item renders joined with a gap."""
     try:
@@ -647,7 +637,7 @@ def draw_progress(draw, page):
     if str(pos) == "":
         return
     try:
-        ph = int(page.get("progress_h", "") or _dopt(oled, "progress_h", "3"))
+        ph = int(page.get("progress_h", "") or helper.cfg_opt(config, oled, "progress_h", "3"))
     except Exception:
         ph = 3
     y = helper.progress_strip_y(pos, effective_slots(page["lines"]), display.height, ph)
@@ -698,18 +688,16 @@ def decode_metadata(json):
         except Exception:
             song_data.volume = str(0)
 
-    try:
-        if json["time"] != "":
-            song_data.elapsed_time = float(json["time"])
-        else:
-            song_data.elapsed_time = 0
-    except Exception:
-        song_data.elapsed_time = 0
+    def _get(fn, default=""):
+        try:
+            v = fn()
+        except Exception:
+            return default
+        return default if v == "" or v is None else v
 
-    try:
-        song_data.file_type = json["playlist_loop"][0]["type"]
-    except Exception:
-        song_data.file_type = ""
+    song_data.elapsed_time = _get(lambda: float(json["time"]), 0)
+
+    song_data.file_type = _get(lambda: json["playlist_loop"][0]["type"])
 
     try:
         if json["playlist_loop"][0]["samplesize"] == "16":
@@ -737,98 +725,23 @@ def decode_metadata(json):
         sample_rate = ""
     song_data.sample_rate = sample_rate
 
-    try:
-        if json["playlist_loop"][0]["bitrate"] != "":
-            song_data.bitrate = str(json["playlist_loop"][0]["bitrate"])
-        else:
-            song_data.bitrate = ""
-    except Exception:
-        song_data.bitrate = ""
-
-    try:
-        if json["playlist_loop"][0]["duration"] != "":
-            song_data.duration = float(json["playlist_loop"][0]["duration"])
-        else:
-            song_data.duration = 0
-    except Exception:
-        song_data.duration = 0
-
-    try:
-        song_data.mode = json["mode"]
-    except Exception:
-        song_data.mode = "stop"
-
-    try:
-        song_data.power = json["power"]
-    except Exception:
-        song_data.power = 1
-
-    try:
-        song_data.genre = json["playlist_loop"][0]["genre"]
-    except Exception:
-        song_data.genre = ""
-
-    try:
-        song_data.year = json["playlist_loop"][0]["year"]
-    except Exception:
-        song_data.year = ""
-
-    try:
-        song_data.tracknum = json["playlist_loop"][0]["tracknum"]
-    except Exception:
-        song_data.tracknum = ""
-
-    try:
-        song_data.disc = json["playlist_loop"][0].get("disc", "")
-    except Exception:
-        song_data.disc = ""
-
-    try:
-        song_data.url = json["playlist_loop"][0]["url"]
-    except Exception:
-        song_data.url = ""
-
-    try:
-        song_data.current_title = json["current_title"]
-    except Exception:
-        song_data.current_title = ""
-
-    try:
-        song_data.player_name = json["player_name"]
-    except Exception:
-        song_data.player_name = ""
-
-    try:
-        song_data.playlist_index = str(json["playlist_cur_index"])
-    except Exception:
-        song_data.playlist_index = ""
-
-    try:
-        song_data.playlist_tracks = str(json["playlist_tracks"])
-    except Exception:
-        song_data.playlist_tracks = ""
-
-    try:
-        song_data.artist = json["playlist_loop"][0]["artist"]
-    except Exception:
-        song_data.artist = ""
-    if song_data.artist == "":
-        song_data.artist = "No Artist"
-
-    try:
-        song_data.remote_title = json["remoteMeta"]["title"]
-    except Exception:
-        song_data.remote_title = ""
-
-    try:
-        song_data.title = json["playlist_loop"][0]["title"]
-    except Exception:
-        song_data.title = ""
-
-    try:
-        song_data.album = json["playlist_loop"][0]["album"]
-    except Exception:
-        song_data.album = ""
+    song_data.bitrate = _get(lambda: str(json["playlist_loop"][0]["bitrate"]))
+    song_data.duration = _get(lambda: float(json["playlist_loop"][0]["duration"]), 0)
+    song_data.mode = _get(lambda: json["mode"], "stop")
+    song_data.power = _get(lambda: json["power"], 1)
+    song_data.genre = _get(lambda: json["playlist_loop"][0]["genre"])
+    song_data.year = _get(lambda: json["playlist_loop"][0]["year"])
+    song_data.tracknum = _get(lambda: json["playlist_loop"][0]["tracknum"])
+    song_data.disc = _get(lambda: json["playlist_loop"][0].get("disc", ""))
+    song_data.url = _get(lambda: json["playlist_loop"][0]["url"])
+    song_data.current_title = _get(lambda: json["current_title"])
+    song_data.player_name = _get(lambda: json["player_name"])
+    song_data.playlist_index = _get(lambda: str(json["playlist_cur_index"]))
+    song_data.playlist_tracks = _get(lambda: str(json["playlist_tracks"]))
+    song_data.artist = _get(lambda: json["playlist_loop"][0]["artist"]) or "No Artist"
+    song_data.remote_title = _get(lambda: json["remoteMeta"]["title"])
+    song_data.title = _get(lambda: json["playlist_loop"][0]["title"])
+    song_data.album = _get(lambda: json["playlist_loop"][0]["album"])
 
     if song_data.album == "":
         if song_data.remote_title != "":
@@ -880,7 +793,7 @@ def server_connect():
             # Handle for subscription
             global subscription_server_handle
 
-            port = int(config["CONFIG"]["port"])
+            port = int(config[csec]["port"])
 
             subscription_server_handle = helper.LMSTelnetServer(
                 hostname=lms_ip,
@@ -1291,7 +1204,7 @@ try:
                         device.contrast(contrast_screensave)
 
                         # Start screensave on a random char
-                        screensave_char_index = int(helper.get_digit(time.time(), 0))
+                        screensave_char_index = int(time.time()) % 10
                         try:
                             if (
                                 int(display.height / screensave_char_index)

@@ -6,6 +6,7 @@ import netifaces
 import sys
 import os
 import time
+import urllib.parse
 from datetime import datetime
 
 from PIL import Image, ImageDraw, ImageFont
@@ -82,24 +83,14 @@ def get_lat_lng():
 
 def get_sunrise_data(lat, lng):
     try:
-        try:
-            url = (
-                "https://api.sunrise-sunset.org/json?lat="
-                + str(lat)
-                + "&lng="
-                + str(lng)
-                + "&formatted=0"
-            )
-            response = requests.get(url, timeout=5).json()
-        except Exception:
-            url = (
-                "http://api.sunrise-sunset.org/json?lat="
-                + str(lat)
-                + "&lng="
-                + str(lng)
-                + "&formatted=0"
-            )
-            response = requests.get(url, timeout=5).json()
+        url = (
+            "https://api.sunrise-sunset.org/json?lat="
+            + str(lat)
+            + "&lng="
+            + str(lng)
+            + "&formatted=0"
+        )
+        response = requests.get(url, timeout=5).json()
     except Exception:
         return "unknown", "unknown"
 
@@ -194,10 +185,6 @@ def lms_request(lms_ip, lms_port, playermac, params, field=""):
     return response
 
 
-def get_digit(number, n):
-    return number // 10**n % 10
-
-
 # Method to read config file settings
 def read_config():
     config_path = os.path.abspath(
@@ -205,6 +192,7 @@ def read_config():
     )
     config = configparser.ConfigParser()
     config.read(config_path)
+    _fold_default_section(config)
     return config
 
 
@@ -431,14 +419,13 @@ _LEAD_SEP_RE = _re.compile(r"^[\s\-\–\—/|:]+\s*")
 _TRAIL_SEP_RE = _re.compile(r"\s*[\s\-\–\—/|:]+\s*$")
 _MULTI_SPACE_RE = _re.compile(r"\s{2,}")
 
-# awkward LMS key -> friendly alias (both spellings work in templates)
+# Friendly template name -> verbatim LMS status key. Templates may use
+# either spelling: the friendly name resolves through this table, the LMS
+# key hits the context directly. LMS keys are canonical.
 CONTEXT_ALIASES = {
     "elapsed": "time",
-    "time": "elapsed",
     "volume": "mixer volume",
-    "mixer volume": "volume",
     "filetype": "type",
-    "type": "filetype",
 }
 
 PAUSE_GLYPH = "\uf04c"
@@ -579,26 +566,29 @@ def state_section_name(config, state):
     so a single definition covers both (as today). Explicit `alias = <other>`
     inside the section wins over the fallback."""
     want = "state." + state
-    if config.has_section(want):
-        alias = config[want].get("alias", "").strip() if config.has_option(want, "alias") else ""
+    real = real_section(config, want)
+    if config.has_section(real):
+        alias = cfg_opt(config, real, "alias", "").strip()
         if alias:
-            alias = alias if alias.startswith("state.") else "state." + alias
-            if config.has_section(alias):
-                return alias
-        return want
+            alias = alias if alias.lower().startswith("state.") else "state." + alias
+            areal = real_section(config, alias)
+            if config.has_section(areal):
+                return areal
+        return real
     if state in ("stopped", "off"):
         other = "state.off" if state == "stopped" else "state.stopped"
-        if config.has_section(other):
-            return other
+        oreal = real_section(config, other)
+        if config.has_section(oreal):
+            return oreal
     return want  # absent: caller uses built-in defaults
 
 
 def get_state_options(config, section):
     o = {}
-    if config.has_section(section):
-        for k in ("pages", "rotate_secs", "wait_for_scroll"):
-            if config.has_option(section, k):
-                o[k] = config[section][k]
+    for k in ("pages", "rotate_secs", "wait_for_scroll"):
+        v = cfg_opt(config, section, k, "")
+        if v != "":
+            o[k] = v
     o.setdefault("pages", "")
     o.setdefault("rotate_secs", "7.5")  # 150 legacy cycles x 0.05s
     o.setdefault("wait_for_scroll", "true")
@@ -610,10 +600,11 @@ def get_page_lines(config, page_section):
     section is absent. One row per N that defines any of lineN (left item),
     lineN_center or lineN_right."""
     lines = []
-    if not config.has_section(page_section):
+    real = real_section(config, page_section)
+    if not config.has_section(real):
         return lines
     for i in range(1, 9):
-        g = lambda k, d="": config[page_section][k] if config.has_option(page_section, k) else d
+        g = lambda k, d="": cfg_opt(config, real, k, d)
         left = g("line%d_left" % i) or g("line%d" % i)
         if left == "" and g("line%d_center" % i) == "" and g("line%d_right" % i) == "":
             break
@@ -642,10 +633,10 @@ def get_page_options(config, page_section):
     >= number of lines = bottom strip. font/font_scale default the page's
     typeface and slot-relative size (see resolve_line_font)."""
     o = {"progress_position": "", "progress_h": "", "font": "", "font_scale": ""}
-    if config.has_section(page_section):
-        for k in o:
-            if config.has_option(page_section, k):
-                o[k] = config[page_section][k]
+    for k in o:
+        v = cfg_opt(config, page_section, k, "")
+        if v != "":
+            o[k] = v
     return o
 
 
@@ -781,13 +772,8 @@ MAX_SCALE = 1.5
 
 
 def parse_scale(value, default=DEFAULT_FONT_SCALE):
-    try:
-        f = float(str(value).strip())
-    except Exception:
-        return default
-    if f < MIN_SCALE or f > MAX_SCALE:
-        return default
-    return f
+    v = _parse_value(value, float, MIN_SCALE, MAX_SCALE)
+    return v if v is not None else default
 
 
 def scale_to_px(slot_h, scale, min_px=MIN_FONT_PX):
@@ -799,7 +785,7 @@ def scale_to_px(slot_h, scale, min_px=MIN_FONT_PX):
 
 def resolve_line_font(line, slot_h, page, default_font, default_scale=DEFAULT_FONT_SCALE, slot=""):
     """(font_file, px), pure. Size: line size > line scale > page scale >
-    default scale (display, else [CONFIG]). File: line[/slot] > page >
+    default scale (display, else [DEFAULT]). File: line[/slot] > page >
     default. Most specific section wins throughout."""
     line = line or {}
     page = page or {}
@@ -855,22 +841,16 @@ _BOOL_WORDS = {"1": True, "true": True, "yes": True, "y": True, "on": True,
 
 
 def _saver_bool(config, key, default):
-    """parse_bool that warns on garbage instead of silently coercing to False."""
-    if not config.has_option("screensaver", key):
-        return default
-    raw = config["screensaver"][key]
-    v = _BOOL_WORDS.get(str(raw).strip().lower())
-    if v is None:
-        logger.warning("screensaver: ignoring invalid %s=%r", key, raw)
-        return default
-    return v
+    """Warning bool reader sharing the single _warn parser."""
+    v = _warn(config, "screensaver", key, bool)
+    return v if v is not None else default
 
 
 def get_screensaver_options(config, default_scale=DEFAULT_FONT_SCALE):
     """Parsed [screensaver] opts. Absent section = animation at defaults.
     Unknown options and invalid values log a warning and fall back. The
     section counts as page-level: an explicit font_scale wins, otherwise the
-    display scale (already [CONFIG]-backed) applies -- most specific wins."""
+    display scale (already [DEFAULT]-backed) applies -- most specific wins."""
     try:
         fallback = float(default_scale)
     except Exception:
@@ -878,43 +858,41 @@ def get_screensaver_options(config, default_scale=DEFAULT_FONT_SCALE):
     o = {"mode": "animation", "font": "", "line_h": "50", "font_scale": "",
          "size": "", "seconds": True, "zero": False, "h12": False,
          "size_px": 0, "row_h": 50.0, "scale": fallback}
-    if not config.has_section("screensaver"):
+    if not config.has_section(real_section(config, "screensaver")):
         return o
-    for k in config.options("screensaver"):
+    ssec = real_section(config, "screensaver")
+    for k in _explicit_keys(config, ssec):
         if k not in _SAVER_KEYS:
             logger.warning("screensaver: ignoring unknown option %r", k)
         else:
-            o[k] = config["screensaver"][k]
+            o[k] = config[ssec][k]
     o["mode"] = str(o["mode"]).strip().lower() or "animation"
     if o["mode"] not in SCREENSAVER_MODES:
         logger.warning("screensaver: ignoring invalid mode=%r", o["mode"])
         o["mode"] = "animation"
     raw_size = str(o["size"]).strip()
-    try:
-        o["size_px"] = int(raw_size) if raw_size else 0
-    except Exception:
+    v = _parse_value(raw_size, int) if raw_size else 0
+    if v is None:
         logger.warning("screensaver: ignoring invalid size=%r", o["size"])
         o["size_px"] = 0
+    else:
+        o["size_px"] = v
     raw_h = str(o["line_h"]).strip()
-    try:
-        o["row_h"] = float(raw_h)
-        if o["row_h"] <= 0:
-            raise ValueError
-    except Exception:
+    v = _parse_value(raw_h, float, 0.000001, None) if raw_h else None
+    if v is None:
         if raw_h:
             logger.warning("screensaver: ignoring invalid line_h=%r", o["line_h"])
         o["row_h"] = 50.0
+    else:
+        o["row_h"] = v
     raw_scale = str(o["font_scale"]).strip()
-    if not config.has_option("screensaver", "font_scale"):
-        o["scale"] = fallback  # unset: display ([CONFIG]-backed) scale wins
+    if not config.has_option(ssec, "font_scale"):
+        o["scale"] = fallback  # unset: display ([DEFAULT]-backed) scale wins
         raw_scale = ""
     else:
-        o["scale"] = parse_scale(raw_scale, fallback)
-    try:
-        scale_ok = MIN_SCALE <= float(raw_scale) <= MAX_SCALE
-    except Exception:
-        scale_ok = False
-    if raw_scale and not scale_ok:
+        v = _parse_value(raw_scale, float, MIN_SCALE, MAX_SCALE)
+        o["scale"] = v if v is not None else fallback
+    if raw_scale and _parse_value(raw_scale, float, MIN_SCALE, MAX_SCALE) is None:
         logger.warning("screensaver: ignoring invalid font_scale=%r",
                        o["font_scale"])
         o["scale"] = fallback
@@ -994,7 +972,7 @@ _CONFIG_KEYS = {"oled_section", "latitude", "longitude", "contrast_day",
                 "contrast_night", "contrast_screensave", "banner_text",
                 "logo_file_name", "screensave_timeout",
                 "stopped_polling_interval", "playing_polling_interval",
-                "port", "http_port", "font_scale"}
+                "port", "http_port"}
 _STATE_KEYS = {"pages", "rotate_secs", "wait_for_scroll", "alias"}
 _PAGE_KEYS = {"font", "font_scale", "progress_position", "progress_h"}
 _DISPLAY_KEYS = {"type", "serial_interface", "serial_params", "device_params",
@@ -1007,45 +985,122 @@ _DISPLAY_KEYS = {"type", "serial_interface", "serial_params", "device_params",
 _LINE_KEY_RE = _re.compile(r"^line\d+(_(left|center|right|h|x|size|scale|fit_max|scroll|align|valign|dy|font|center_font|right_font))?$")
 _LINE_SUFFIX_RE = _re.compile(r"^line\d+_([a-z_]+)$")
 
+_DEFAULT_KEYS = {"font_scale", "font_default", "font_volume",
+                 "font_connecting", "font_audiophonics", "font_logo"}
 
-def _warn_num(config, section, key, kind=int, lo=None, hi=None):
-    if not config.has_option(section, key):
-        return None
-    raw = config[section][key]
+
+def real_section(config, want):
+    """Actual section name matching want case-insensitively (option names
+    are already case-insensitive via optionxform). Exact match wins,
+    otherwise the first case-insensitive hit, else want unchanged."""
     try:
-        v = kind(str(raw).strip())
+        sections = config.sections()
     except Exception:
-        v = None
-    if v is None or (lo is not None and v < lo) or (hi is not None and v > hi):
-        logger.warning("%s: ignoring invalid %s=%r", section, key, raw)
+        return want
+    if want in sections:
+        return want
+    low = want.lower()
+    for s in sections:
+        if s.lower() == low:
+            return s
+    return want
+
+
+def _fold_default_section(config):
+    """Merge a case-variant [default] section into real [DEFAULT] so shared
+    defaults work regardless of header case. Real [DEFAULT] wins conflicts."""
+    try:
+        sections = config.sections()
+    except Exception:
+        return
+    for s in sections:
+        if s.lower() == "default":
+            try:
+                explicit = [k for k in config._sections.get(s, {}) if k != "__name__"]
+            except Exception:
+                explicit = []
+            for k in explicit:
+                if k not in config.defaults():
+                    config._defaults[k] = config._sections[s][k]
+            try:
+                config.remove_section(s)
+            except Exception:
+                pass
+
+
+def cfg_opt(config, section, key, default=""):
+    """One string reader for the whole file: missing section/option -> default."""
+    real = real_section(config, section)
+    if config.has_section(real) and config.has_option(real, key):
+        return config[real][key]
+    return default
+
+
+def _parse_value(raw, kind=int, lo=None, hi=None, allowed=None):
+    """Pure typed parse shared by silent readers and warning validators.
+
+    Returns the parsed value or None when missing/invalid. bool uses
+    _BOOL_WORDS, allowed checks a lowercased membership set, otherwise
+    kind() with optional lo/hi range."""
+    if raw is None or str(raw).strip() == "":
+        return None
+    s = str(raw).strip()
+    if kind is bool:
+        return _BOOL_WORDS.get(s.lower())
+    if allowed is not None:
+        v = s.lower()
+        return v if v in allowed else None
+    try:
+        v = kind(s)
+    except Exception:
+        return None
+    if lo is not None and v < lo:
+        return None
+    if hi is not None and v > hi:
         return None
     return v
+
+
+def _explicit_keys(config, section):
+    """Explicitly set option names for section (excludes [DEFAULT] fallbacks)."""
+    real = real_section(config, section)
+    try:
+        return set(k for k in config._sections.get(real, {}) if k != "__name__")
+    except Exception:
+        return set(config.options(real)) - set(config.defaults())
+
+
+def _warn(config, section, key, kind=int, lo=None, hi=None, allowed=None):
+    """Generic warning validator: missing -> None silently, invalid -> warn + None."""
+    real = real_section(config, section)
+    if not config.has_option(real, key):
+        return None
+    raw = config[real][key]
+    v = _parse_value(raw, kind, lo, hi, allowed)
+    if v is None:
+        logger.warning("%s: ignoring invalid %s=%r", real, key, raw)
+        return None
+    return v
+
+
+def _warn_num(config, section, key, kind=int, lo=None, hi=None):
+    return _warn(config, section, key, kind, lo, hi)
 
 
 def _warn_bool(config, section, key):
-    if not config.has_option(section, key):
-        return None
-    raw = config[section][key]
-    v = _BOOL_WORDS.get(str(raw).strip().lower())
-    if v is None:
-        logger.warning("%s: ignoring invalid %s=%r", section, key, raw)
-    return v
+    return _warn(config, section, key, bool)
 
 
 def _warn_enum(config, section, key, allowed):
-    if not config.has_option(section, key):
-        return None
-    raw = str(config[section][key]).strip().lower()
-    if raw not in allowed:
-        logger.warning("%s: ignoring invalid %s=%r", section, key,
-                       config[section][key])
-        return None
-    return raw
+    return _warn(config, section, key, str, allowed=allowed)
 
 
 def validate_config(config):
     """Warn on unknown options and invalid values file-wide. Called once at
     startup; every reader keeps its existing fallback otherwise."""
+    _fold_default_section(config)
+    if config.defaults():
+        _warn(config, "DEFAULT", "font_scale", float, MIN_SCALE, MAX_SCALE)
     for section in config.sections():
         slow = section.lower()
         if slow == "screensaver":
@@ -1058,7 +1113,8 @@ def validate_config(config):
             known = None
         else:
             known = _DISPLAY_KEYS
-        for key in config.options(section):
+        explicit = _explicit_keys(config, section)
+        for key in explicit:
             if known is not None:
                 ok = key in known
             else:
@@ -1076,8 +1132,6 @@ def validate_config(config):
                 _warn_num(config, section, key, int, lo, hi)
             _warn_num(config, section, "latitude", float)
             _warn_num(config, section, "longitude", float)
-            _warn_num(config, section, "font_scale", float,
-                       MIN_SCALE, MAX_SCALE)
         elif slow.startswith("state."):
             _warn_num(config, section, "rotate_secs", float, 0, None)
             _warn_bool(config, section, "wait_for_scroll")
@@ -1086,7 +1140,7 @@ def validate_config(config):
             _warn_num(config, section, "progress_h", int, 1, None)
             _warn_num(config, section, "font_scale", float,
                        MIN_SCALE, MAX_SCALE)
-            for key in config.options(section):
+            for key in _explicit_keys(config, section):
                 m = _LINE_SUFFIX_RE.match(key)
                 if not m:
                     continue
@@ -1134,11 +1188,11 @@ def validate_config(config):
 
 
 def display_font_scale(config, oled):
-    """Global glyph-size fallback: display section wins, [CONFIG] font_scale
-    next, 0.7 builtin default. validate_config() warns on bad values."""
-    return parse_scale(config[oled].get("font_scale",
-                                        config["CONFIG"].get("font_scale",
-                                                             "0.7")))
+    """Global glyph-size fallback: explicit display wins, [DEFAULT]/builtin
+    0.7 last. [CONFIG] font_scale is not a thing: it warns as unknown in
+    validate_config() and is ignored here. validate_config() warns on bad
+    display/[DEFAULT] values."""
+    return parse_scale(config[real_section(config, oled)].get("font_scale", "0.7"))
 
 
 class Display:
@@ -1267,24 +1321,10 @@ class LMSTelnetServer(object):
         return bytes.decode(self.charset)
 
     def __quote(self, text):
-        try:
-            import urllib.parse
-
-            return urllib.parse.quote(text, encoding=self.charset)
-        except ImportError:
-            import urllib
-
-            return urllib.quote(text)
+        return urllib.parse.quote(text, encoding=self.charset)
 
     def __unquote(self, text):
-        try:
-            import urllib.parse
-
-            return urllib.parse.unquote(text, encoding=self.charset)
-        except ImportError:
-            import urllib
-
-            return urllib.unquote(text)
+        return urllib.parse.unquote(text, encoding=self.charset)
 
 
 def get_player_mac(default_gateway_interface):
@@ -1317,7 +1357,8 @@ def get_player_ip(default_gateway_interface):
 
 def get_lms_ip(player_ip):
     config = read_config()
-    http_port = int(config["CONFIG"].get("http_port", 9000))
+    csec = real_section(config, "CONFIG")
+    http_port = int(config[csec].get("http_port", 9000))
 
     if len(process_params("LMSIP")) > 1:
         return process_params("LMSIP"), http_port, ""

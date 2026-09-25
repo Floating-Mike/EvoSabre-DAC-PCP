@@ -24,7 +24,7 @@ The purpose of the script is to display information from the LMS on the OLED.
 
 ## Display templates
 
-What appears on screen is built from text templates with `{placeholders}`, configured per player state in `oled4pcp.cfg`. The config file is the single source of truth for what is displayed: the shipped `[state.*]`/`[page.*]` sections mimic the historical screens, so upgrading changes nothing until you edit them. Define `pages` for every state you use: a state with no usable pages shows a centred "Undefined Page" message and logs a warning; list the reserved `page.blank` for an intentionally blank screen.
+What appears on screen is built from text templates with `{placeholders}`, configured per player state in `oled4pcp.cfg`. Section titles are case-insensitive throughout (`[ssd1322]`, `[State.Playing]`, `[DEFAULT]` all match). The config file is the single source of truth for what is displayed: the shipped `[state.*]`/`[page.*]` sections mimic the historical screens, so upgrading changes nothing until you edit them. Define `pages` for every state you use: a state with no usable pages shows a centred "Undefined Page" message and logs a warning; list the reserved `page.blank` for an intentionally blank screen.
 
 ### States
 
@@ -97,7 +97,7 @@ Per-line keys:
 | `lineN` / `lineN_left`, `lineN_center`, `lineN_right` | item templates | (a row needs at least one) |
 | `lineN_h` | row height, % of panel height (see below) | equal share of the remainder (below) |
 | `lineN_x` | absolute x in px — wins over `lineN_align` | unset |
-| `lineN_scale` | glyph size as a ratio of the row height (`size_px = round(row_h × scale)`) | page/display/`[CONFIG]` `font_scale` (below) |
+| `lineN_scale` | glyph size as a ratio of the row height (`size_px = round(row_h × scale)`) | page/display/`[DEFAULT]` `font_scale` (below) |
 | `lineN_size` | glyph size in absolute px — escape hatch, wins over all scales | unset |
 | `lineN_fit_max` | shrink-to-fit from this px until the text fits (big clocks) | unset |
 | `lineN_scroll` | `true`/`false` — scrolling vs static (single-item lines) | `true` |
@@ -106,11 +106,11 @@ Per-line keys:
 | `lineN_dy` | px nudge added to the computed y | `0` |
 | `lineN_font`, `lineN_<slot>_font` | font file override | page `font`, else display `font_default` |
 | `font` (page) | typeface for the page | display `font_default` |
-| `font_scale` (page, display section, or `[CONFIG]` — most specific wins, default `0.7`) | fallback scale for rows without `lineN_scale`/`lineN_size` | `0.7` |
+| `font_scale` (page, display section, or `[DEFAULT]` — most specific wins, default `0.7`) | fallback scale for rows without `lineN_scale`/`lineN_size` | `0.7` |
 | `progress_position` (page) | bar after line N (`0` = top strip, `≥ lines` = bottom strip); empty = no bar | unset |
 | `progress_h` (page, or `progress_h` in the display section, default `3`) | bar thickness in px | `3` |
 
-Line 1 renders white, other lines render dimmed — the historical colour scheme. Wherever a setting can live in more than one section, the most specific section wins: line item, then page (the `[screensaver]` section counts as a page here), then display section, then `[CONFIG]`, then the builtin default. Sizes follow the row: `size_px = round(row_height_px × scale)`, so the same page looks the same on any panel height (a clock that must fit a narrow panel pairs a generous scale with `lineN_fit_max`, which shrinks it until it fits the width). Clock/elapsed ticks refresh static text in place without resetting scrolling or page rotation; only a real track/state change rebuilds scrollers from the start. Avoid fast-changing placeholders (`{elapsed_str}`, `{sys.time}`) in *scrolling* lines anyway: a changed scroll text still rebuilds that line from the beginning.
+Line 1 renders white, other lines render dimmed — the historical colour scheme. Wherever a setting can live in more than one section, the most specific section wins: line item, then page (the `[screensaver]` section counts as a page here), then display section, then `[DEFAULT]`, then the builtin default. A `font_scale` under `[CONFIG]` is rejected like any other unknown option. Sizes follow the row: `size_px = round(row_height_px × scale)`, so the same page looks the same on any panel height (a clock that must fit a narrow panel pairs a generous scale with `lineN_fit_max`, which shrinks it until it fits the width). Clock/elapsed ticks refresh static text in place without resetting scrolling or page rotation; only a real track/state change rebuilds scrollers from the start. Avoid fast-changing placeholders (`{elapsed_str}`, `{sys.time}`) in *scrolling* lines anyway: a changed scroll text still rebuilds that line from the beginning.
 
 ### Row heights — one system
 
@@ -138,7 +138,7 @@ mode = clock        # blank | animation | clock (animation: same face/size)
 font =              # empty = display font_default
 line_h = 50         # reference row height, % of panel height (as lineN_h)
 font_scale = 0.7    # glyph ratio within the row (as lineN_scale);
-                # unset = display font_scale, else [CONFIG], else 0.7
+                # unset = display font_scale, else [DEFAULT], else 0.7
 size =              # absolute px escape hatch, wins over both
 clock_seconds = true
 clock_zero = false  # true = print leading zero on hour (08:05 not 8:05)

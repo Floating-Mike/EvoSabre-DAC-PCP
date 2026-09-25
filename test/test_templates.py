@@ -346,13 +346,18 @@ for _needle in ("screensave_timout", "999", "fast", "uart", "(1, 2, x)",
                 "line1_scale", "middle", "maybe"):
     check("cfg-warn-found", any(_needle in m for m in warned), True)
 
-# --- [CONFIG] font_scale is the global default; display section wins ---
+# --- [DEFAULT] font_scale is the global default; display section wins ---
+# [CONFIG] font_scale is rejected like any other unknown option.
 cfg7 = configparser.ConfigParser()
 cfg7.read(os.path.join(os.path.dirname(__file__), "..", "home", "oled4pcp.cfg"))
 check("scale-shipped-default", helper.display_font_scale(cfg7, "SSD1322"), 0.7)
 cfg7.remove_option("SSD1322", "font_scale")
 cfg7.set("CONFIG", "font_scale", "0.5")
-check("scale-config-global", helper.display_font_scale(cfg7, "SSD1322"), 0.5)
+del warned[:]
+helper.validate_config(cfg7)
+check("scale-config-rejected", any("font_scale" in m for m in warned), True)
+check("scale-config-ignored", helper.display_font_scale(cfg7, "SSD1322"), 0.7)
+cfg7.remove_option("CONFIG", "font_scale")
 cfg7.set("SSD1322", "font_scale", "0.9")
 check("scale-display-wins", helper.display_font_scale(cfg7, "SSD1322"), 0.9)
 cfg7.set("CONFIG", "font_scale", "9")
@@ -361,12 +366,12 @@ helper.validate_config(cfg7)
 check("scale-config-bad-warns", any("font_scale" in m for m in warned), True)
 check("scale-config-bad-fallback",
       helper.display_font_scale(cfg7, "SSD1322"), 0.9)
+cfg7.remove_option("CONFIG", "font_scale")
 cfg7.set("SSD1322", "font_scale", "huge")
 check("scale-display-bad-fallback",
       helper.display_font_scale(cfg7, "SSD1322"), 0.7)
 
 # --- display progress_h is known and validated (readme documents it) ---
-cfg7.set("CONFIG", "font_scale", "0.5")
 cfg7.set("SSD1322", "font_scale", "0.7")
 cfg7.set("SSD1322", "progress_h", "5")
 del warned[:]
@@ -420,5 +425,29 @@ for name, q in (("zigzag-5x4", helper.screensaver_path(5, 4)),
     check(name + "-adjacent", all(s == 1 for s in steps), True)
     check(name + "-unique", len(set(q)), len(q))
 check("zigzag-5x4-count", len(helper.screensaver_path(5, 4)), 20)
+
+# --- section titles are case-insensitive; any [default] case shares defaults ---
+cfg8 = configparser.ConfigParser()
+cfg8.read_dict({
+    "config": {"oled_section": "ssd1322", "screensave_timeout": "5"},
+    "Default": {"font_default": "mixed.ttf", "font_scale": "0.8"},
+    "SSd1322": {"type": "ssd1322", "serial_interface": "spi"},
+    "State.Playing": {"pages": "Page.Title", "rotate_secs": "7.5"},
+    "PAGE.TITLE": {"line1": "{title}", "line1_h": "100"},
+    "ScreenSaver": {"mode": "clock"},
+})
+del warned[:]
+helper.validate_config(cfg8)
+check("mixed-no-warnings", warned, [])
+check("mixed-real-section", helper.real_section(cfg8, "SSD1322"), "SSd1322")
+check("mixed-config", helper.cfg_opt(cfg8, "CONFIG", "oled_section", ""), "ssd1322")
+check("mixed-default-face", helper.cfg_opt(cfg8, "SSd1322", "font_default", ""), "mixed.ttf")
+check("mixed-display-scale", helper.display_font_scale(cfg8, "ssd1322"), 0.8)
+check("mixed-state", helper.state_section_name(cfg8, "playing"), "State.Playing")
+check("mixed-state-pages", helper.get_state_options(cfg8, "STATE.PLAYING")["pages"],
+      "Page.Title")
+check("mixed-page-lines", [l["template"] for l in helper.get_page_lines(cfg8, "page.title")],
+      ["{title}"])
+check("mixed-screensaver", helper.get_screensaver_options(cfg8)["mode"], "clock")
 
 print("ALL TEMPLATE CHECKS PASSED")
