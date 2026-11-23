@@ -640,6 +640,45 @@ def get_page_options(config, page_section):
     return o
 
 
+def get_kodi_settings(config):
+    """Plain dict for the kodi provider, or None when disabled.
+
+    Present [kodi] section means intent: enabled defaults to true, but
+    enabled=false, missing/empty host, or absent section all disable.
+    Host accepts IP or hostname (passed through to requests). Bad numbers
+    fall back to defaults; the provider stays defensive anyway.
+    Main code passes this dict straight to kodi.fetch()/select_page_names
+    so future providers can follow the same cfg-dict-in pattern."""
+    sec = real_section(config, "kodi")
+    if not config.has_section(sec):
+        return None
+    if not parse_bool(cfg_opt(config, sec, "enabled", "true"), True):
+        return None
+    host = cfg_opt(config, sec, "host", "").strip()
+    if not host:
+        return None
+    port = _parse_value(cfg_opt(config, sec, "port", "8080"), int, 1, 65535)
+    timeout = _parse_value(cfg_opt(config, sec, "timeout", "2"), float,
+                           0.000001, None)
+    polling = _parse_value(cfg_opt(config, sec, "polling_interval", "5"),
+                           float, 0.1, None)
+    return {
+        "enabled": True,
+        "host": host,
+        "port": port if port is not None else 8080,
+        "username": cfg_opt(config, sec, "username", ""),
+        "password": cfg_opt(config, sec, "password", ""),
+        "timeout": timeout if timeout is not None else 2.0,
+        "polling_interval": polling if polling is not None else 5.0,
+        "pages": cfg_opt(config, sec, "pages", ""),
+        "pages_movie": cfg_opt(config, sec, "pages_movie", ""),
+        "pages_tv": cfg_opt(config, sec, "pages_tv", ""),
+        "rotate_secs": cfg_opt(config, sec, "rotate_secs", "7.5") or "7.5",
+        "wait_for_scroll": cfg_opt(config, sec, "wait_for_scroll",
+                                   "true") or "true",
+    }
+
+
 def distribute_heights(explicit, n):
     """One row-height system: explicit h% wins; unset rows split the rest
     equally. explicit: list of float/None, one per row."""
@@ -653,7 +692,7 @@ def distribute_heights(explicit, n):
     return out
 
 
-VOLATILE_CONTEXT_KEYS = ("time", "elapsed", "elapsed_str", "remaining_str", "sys.time")
+VOLATILE_CONTEXT_KEYS = ("time", "elapsed", "elapsed_str", "remaining_str", "sys.time", "end_time")
 
 
 def stable_context(ctx):
@@ -1107,6 +1146,15 @@ def validate_config(config):
             continue  # get_screensaver_options() warns itself
         if slow == "config":
             known = _CONFIG_KEYS
+        elif slow == "kodi":
+            try:
+                from kodi import KNOWN_KEYS as _KODI_KEYS
+                known = _KODI_KEYS
+            except Exception:
+                known = {"enabled", "host", "port", "username", "password",
+                         "timeout", "polling_interval", "pages",
+                         "pages_movie", "pages_tv", "rotate_secs",
+                         "wait_for_scroll"}
         elif slow.startswith("state."):
             known = _STATE_KEYS
         elif slow.startswith("page."):
@@ -1132,6 +1180,18 @@ def validate_config(config):
                 _warn_num(config, section, key, int, lo, hi)
             _warn_num(config, section, "latitude", float)
             _warn_num(config, section, "longitude", float)
+        elif slow == "kodi":
+            _warn_bool(config, section, "enabled")
+            _warn_bool(config, section, "wait_for_scroll")
+            _warn_num(config, section, "port", int, 1, 65535)
+            _warn_num(config, section, "timeout", float, 0, None)
+            _warn_num(config, section, "polling_interval", float, 0, None)
+            _warn_num(config, section, "rotate_secs", float, 0, None)
+            if config.has_option(section, "enabled") and parse_bool(
+                    config[section]["enabled"], True) and not cfg_opt(
+                    config, section, "host", "").strip():
+                logger.warning("%s: ignoring enabled kodi with empty host",
+                               section)
         elif slow.startswith("state."):
             _warn_num(config, section, "rotate_secs", float, 0, None)
             _warn_bool(config, section, "wait_for_scroll")

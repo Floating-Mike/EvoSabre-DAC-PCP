@@ -43,6 +43,11 @@ import urllib.parse
 from datetime import datetime, timezone
 
 import helper
+
+try:
+    import kodi
+except Exception:
+    kodi = None
 from luma.core.image_composition import ComposableImage, ImageComposition
 from luma.core.interface.serial import i2c, spi
 from luma.core.render import canvas
@@ -150,6 +155,19 @@ display.font_audiophonics = config[oled].get("font_audiophonics", "arial.ttf")
 display.font_logo = config[oled].get("font_logo", "fontawesome-webfont.ttf")
 
 song_data = helper.SongData()
+
+# Kodi video provider (plugin-lite): plain cfg dict in, status dict out.
+# Absent/disabled section = off. Unreachable Kodi falls back to LMS idle.
+kodi_settings = helper.get_kodi_settings(config)
+if kodi_settings is not None and kodi is None:
+    logger.warning("Kodi provider unavailable (kodi.py missing) -- disabled")
+    kodi_settings = None
+if kodi_settings is not None:
+    logger.info("Kodi enabled: %s:%d", kodi_settings["host"],
+                kodi_settings["port"])
+kodi_status = None
+kodi_frag = None
+kodi_last_poll = 0.0
 
 oled_module = importlib.import_module("luma.oled.device")
 oled_device = getattr(oled_module, display.type)
@@ -336,6 +354,45 @@ def state_pages(state):
     return pages
 
 
+def kodi_pages(kind):
+    """Ordered pages for Kodi kind (movie/tv) from the [kodi] section:
+    pages_movie/pages_tv win when set, otherwise generic pages covers
+    both. Same [{section, lines, ...}] shape as state_pages; rotation
+    opts come from [kodi] itself to keep it in one place."""
+    names = kodi.select_page_names(kodi_settings, kind) if kodi else []
+    opts = {"pages": ",".join(names),
+            "rotate_secs": str((kodi_settings or {}).get("rotate_secs",
+                                                         "7.5")),
+            "wait_for_scroll": str((kodi_settings or {}).get(
+                "wait_for_scroll", "true"))}
+    pages = []
+    for name in names:
+        if name.lower() == "page.blank":
+            popts = helper.get_page_options(config, name)
+            pages.append({"section": name, "lines": [],
+                          "progress_position": popts["progress_position"],
+                          "progress_h": popts["progress_h"],
+                          "font": popts["font"], "font_scale": popts["font_scale"],
+                          "opts": opts})
+            continue
+        lines = helper.get_page_lines(config, name)
+        if not lines:
+            continue
+        popts = helper.get_page_options(config, name)
+        pages.append({"section": name, "lines": lines,
+                      "progress_position": popts["progress_position"],
+                      "progress_h": popts["progress_h"],
+                      "font": popts["font"], "font_scale": popts["font_scale"],
+                      "opts": opts})
+    if not pages:
+        if "kodi" not in _undefined_warned:
+            logger.warning("[kodi] has no usable pages -- showing "
+                           "'Undefined Page'")
+            _undefined_warned.add("kodi")
+        pages = [undefined_page(opts)]
+    return pages
+
+
 def line_font_for(line, slot_h, page, slot=""):
     """Slot-relative sizes: line size (px) > line scale > page scale >
     display scale; file: line[/slot] > page > default. One ratio knob."""
@@ -460,7 +517,10 @@ def build_page_handles(composition, state, page, ctx, carry_scroll=False):
     clear_page_handles()
     live_composition = composition
     live_synchroniser = helper.Synchroniser()
-    paused = song_data.mode == "pause"
+    if kodi_status is not None:
+        paused = kodi_status.get("mode") == "pause"
+    else:
+        paused = song_data.mode == "pause"
     slots = effective_slots(page["lines"])
     for idx, line in enumerate(page["lines"]):
         y, slot_h = slots[idx]
@@ -954,10 +1014,49 @@ try:
             get_metadata()
             lastrun_time = int(time.time() * 1000)
 
-        # ---- templated state: off / stopped / playing ----
-        state = helper.resolve_state(song_data.power, song_data.mode)
+        # ---- templated state: off / stopped / playing (+ kodi) ----
+        # LMS playing always wins; Kodi is polled only while LMS is idle
+        # and any error/idle falls back to LMS pages silently.
+        lms_state = helper.resolve_state(song_data.power, song_data.mode)
         ctx = helper.build_context(song_data, current_sysinfo())
-        pages = state_pages(state)
+        kodi_kind = ""
+        if (kodi_settings is not None and kodi is not None
+                and lms_state != "playing"):
+            try:
+                interval = float(
+                    kodi_settings.get("polling_interval", 5) or 5)
+            except Exception:
+                interval = 5.0
+            if time.monotonic() - kodi_last_poll >= interval:
+                kodi_last_poll = time.monotonic()
+                try:
+                    kodi_status = kodi.fetch(kodi_settings)
+                except Exception:
+                    kodi_status = None
+                logger.debug("Kodi poll: %s",
+                             "active" if kodi_status else "idle")
+            if kodi_status is not None:
+                kodi_kind = kodi_status.get("kind", "movie") or "movie"
+                try:
+                    # Live fragment every frame: elapsed/end_time tick
+                    # between polls (frozen while paused).
+                    kodi_frag = kodi.to_fragment(
+                        kodi_status, time.monotonic(), time.time())
+                    ctx.update(kodi_frag)
+                except Exception:
+                    kodi_status = None
+                    kodi_frag = None
+            else:
+                kodi_frag = None
+            eff_state = "kodi" if kodi_status is not None else lms_state
+        else:
+            kodi_status = None
+            kodi_frag = None
+            eff_state = lms_state
+        if eff_state == "kodi":
+            pages = kodi_pages(kodi_kind or "movie")
+        else:
+            pages = state_pages(lms_state)
         if page_index >= len(pages):
             page_index = 0
         page_opts = pages[page_index]["opts"]
@@ -966,7 +1065,8 @@ try:
         except Exception:
             rotate_cycles = 150
         wait_scroll = helper.parse_bool(page_opts["wait_for_scroll"], True)
-        composition = play_screen_composition if state == "playing" else ip_screen_composition
+        composition = play_screen_composition if eff_state in (
+            "playing", "kodi") else ip_screen_composition
 
         def _rendered(pg, c):
             out = []
@@ -980,12 +1080,16 @@ try:
         # Stable sig (clock/elapsed blanked) gates scroller rebuilds and
         # rotation resets; a volatile-only tick refreshes text but keeps
         # scroller positions and rotation progress. paused is in the sig so
-        # the pause glyph swaps immediately.
+        # the pause glyph swaps immediately. kodi kind is in the sig so a
+        # movie<->tv switch rebuilds even if text coincides.
         sctx = helper.stable_context(ctx)
-        paused_sig = song_data.mode == "pause"
-        stable_sig = (state, paused_sig,
+        if kodi_status is not None:
+            paused_sig = kodi_status.get("mode") == "pause"
+        else:
+            paused_sig = song_data.mode == "pause"
+        stable_sig = (eff_state, kodi_kind, paused_sig,
                       tuple(tuple(_rendered(pg, sctx)) for pg in pages))
-        content_sig = (state, paused_sig,
+        content_sig = (eff_state, kodi_kind, paused_sig,
                        tuple(tuple(_rendered(pg, ctx)) for pg in pages))
         if stable_sig != live_stable_key or live_synchroniser is None:
             # New track / state: restart rotation from the first page.
@@ -994,11 +1098,11 @@ try:
             page_index = 0
             cycle_count = 0
             permit_screen_change = True
-            build_page_handles(composition, state, pages[page_index], ctx)
+            build_page_handles(composition, eff_state, pages[page_index], ctx)
         elif content_sig != live_key:
             # Clock/elapsed tick: refresh text, keep scrollers + rotation.
             live_key = content_sig
-            build_page_handles(composition, state, pages[page_index], ctx,
+            build_page_handles(composition, eff_state, pages[page_index], ctx,
                                carry_scroll=True)
 
         if (
@@ -1009,7 +1113,7 @@ try:
             page_index = (page_index + 1) % len(pages)
             live_key = content_sig  # rebuilt below; key stays content-based
             cycle_count = 0
-            build_page_handles(composition, state, pages[page_index], ctx)
+            build_page_handles(composition, eff_state, pages[page_index], ctx)
 
         holding = (
             len(pages) > 1
@@ -1026,14 +1130,24 @@ try:
         if not holding:
             cycle_count += 1
 
-        try:
-            info_duration = float(song_data.duration or 0)
-        except Exception:
-            info_duration = 0
-        try:
-            elapsed_secs = float(song_data.elapsed_time or 0)
-        except Exception:
-            elapsed_secs = 0
+        if kodi_status is not None and kodi_frag is not None:
+            try:
+                info_duration = float(kodi_frag.get("duration", 0) or 0)
+            except Exception:
+                info_duration = 0
+            try:
+                elapsed_secs = float(kodi_frag.get("elapsed", 0) or 0)
+            except Exception:
+                elapsed_secs = 0
+        else:
+            try:
+                info_duration = float(song_data.duration or 0)
+            except Exception:
+                info_duration = 0
+            try:
+                elapsed_secs = float(song_data.elapsed_time or 0)
+            except Exception:
+                elapsed_secs = 0
         if info_duration != 0:
             time_bar = elapsed_secs / info_duration * display.width
         else:
@@ -1097,8 +1211,9 @@ try:
             screen_sleep = 0
             time.sleep(0.1)
 
-        # Play screen (templated pages + optional progress strip)
-        elif state == "playing":
+        # Play screen (templated pages + optional progress strip).
+        # Kodi counts as playing: wakes/resets the screensaver like LMS.
+        elif eff_state in ("playing", "kodi"):
             if screen_sleep >= display.screensave_timeout:
                 # The screensaver was showing
                 # reset screen saver counter
