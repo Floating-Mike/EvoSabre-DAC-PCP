@@ -262,7 +262,7 @@ def to_fragment(status, now_mono=None, now_wall=None):
         "season": _str(s.get("season", "")),
         "episode": _str(s.get("episode", "")),
         "kind": _str(s.get("kind", "")),
-        "end_time": _str(s.get("end_time", "")),
+        "end_time": end_time,
     }
 
 

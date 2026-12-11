@@ -269,5 +269,17 @@ check("live-clamped",
 check("live-end-shape",
       bool(__import__("re").match(r"^\d{2}:\d{2}$",
                                   frag_live["end_time"])), True)
+# --- end_time uses the fresh per-frame value, not poll-time stale ---
+_wall = _time.time()
+_stale = dict(playing, end_time="00:00")
+_frag_fresh = kodi.to_fragment(_stale, base_mono + 10.0, _wall)
+check("live-end-fresh",
+      _frag_fresh["end_time"],
+      _time.strftime("%H:%M", _time.localtime(
+          _wall + (9300.0 - _frag_fresh["elapsed"]))))
+check("live-end-ignores-stale", _frag_fresh["end_time"] == "00:00", False)
+check("no-duration-no-end",
+      kodi.to_fragment(dict(_stale, duration=0, elapsed=0),
+                       base_mono + 10.0, _wall)["end_time"], "")
 
 print("ALL KODI CHECKS PASSED")
